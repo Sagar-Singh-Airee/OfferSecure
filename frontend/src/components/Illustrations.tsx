@@ -1,10 +1,10 @@
 export function VaultHeroIllustration(): JSX.Element {
   return (
     <svg
+      className="hero-illustration"
       viewBox="0 0 640 240"
       role="img"
       aria-label="Architectural cryptographic verification seal"
-      style={{ display: "block", width: "100%", height: "auto", background: "#f1efe9" }}
     >
       <defs>
         <linearGradient id="tealSlab" x1="0" y1="0" x2="1" y2="1">

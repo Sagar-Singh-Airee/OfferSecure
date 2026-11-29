@@ -133,6 +133,27 @@ export type AdminCompany = {
   created_at: string;
 };
 
+export type VerifiedCompanySummary = {
+  id: string;
+  name: string;
+  domain: string;
+  key_version: number;
+  created_at: string;
+};
+
+export type BlacklistAdvisorySummary = {
+  reference_id: string;
+  category: string;
+  status: string;
+  corroborated_reports: number;
+  decision_date: string;
+};
+
+export type DirectorySummary = {
+  verified_companies: VerifiedCompanySummary[];
+  blacklist_advisories: BlacklistAdvisorySummary[];
+};
+
 export type ApiError = Error & { status?: number };
 
 // Always use same-origin relative paths unless an external API origin is explicitly set.
@@ -149,6 +170,9 @@ function errorFor(response: Response, detail?: string): ApiError {
   return error;
 }
 
+/**
+ * Performs an authenticated JSON API call against the OfferSecure backend.
+ */
 export async function api<T>(path: string, token?: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${apiUrl}${path}`, {
     credentials: "include",
@@ -166,8 +190,39 @@ export async function api<T>(path: string, token?: string, init?: RequestInit): 
   return response.status === 204 ? (undefined as T) : ((await response.json()) as Promise<T>);
 }
 
+/**
+ * Downloads a protected binary artifact (PDF or QR SVG) using a Bearer token
+ * and triggers a safe in-memory object-URL download.
+ */
+export async function downloadProtectedFile(
+  path: string,
+  token: string,
+  filename: string,
+): Promise<void> {
+  const response = await fetch(`${apiUrl}${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw errorFor(response, body.detail ?? "Could not download the requested artifact.");
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 const SESSION_HINT_KEY = "offersecure_session_hint";
 
+/**
+ * Reads the non-sensitive local hint indicating whether a refresh cookie may exist.
+ */
 export function getSessionHint(): boolean {
   try {
     return window.localStorage.getItem(SESSION_HINT_KEY) === "1";
@@ -176,6 +231,9 @@ export function getSessionHint(): boolean {
   }
 }
 
+/**
+ * Persists or clears the browser session hint to avoid unauthenticated /auth/session probes.
+ */
 export function setSessionHint(active: boolean): void {
   try {
     if (active) {
@@ -184,6 +242,6 @@ export function setSessionHint(active: boolean): void {
       window.localStorage.removeItem(SESSION_HINT_KEY);
     }
   } catch {
-    // Ignore storage access failures
+    // Ignore storage access failures in private browsing contexts
   }
 }

@@ -2,9 +2,13 @@ import crypto from "node:crypto";
 import type { Request, Response } from "express";
 import type { AppSettings } from "./config.js";
 import { decodeAccessToken, issueAccessToken, randomToken, tokenHash, verifyEd25519 } from "./crypto.js";
-import { DomainError, type Role } from "./domain.js";
+import { DomainError, safeParseJsonObject, type Role } from "./domain.js";
 import type { AppStore, Company, FraudReport, Offer, User } from "./store.js";
 
+/**
+ * In-memory 60-second sliding-window rate limiter with periodic stale-bucket pruning
+ * to keep memory bounded under high-cardinality client traffic.
+ */
 export class RollingWindowRateLimiter {
   private hits = new Map<string, number[]>();
   private callCount = 0;
@@ -38,6 +42,9 @@ export class RollingWindowRateLimiter {
   }
 }
 
+/**
+ * Emits an RFC 9457 Problem Details JSON response without exposing internal stack traces.
+ */
 export function sendProblem(res: Response, status: number, title: string, detail: string): void {
   res.status(status).type("application/problem+json").json({
     type: "about:blank",
@@ -47,11 +54,17 @@ export function sendProblem(res: Response, status: number, title: string, detail
   });
 }
 
+/**
+ * Resolves whether auth cookies must carry the Secure flag based on TLS headers or explicit override.
+ */
 export function resolveCookieSecure(req: Request, settings: AppSettings): boolean {
   const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
   return settings.cookieSecureOverride !== null ? settings.cookieSecureOverride : isHttps;
 }
 
+/**
+ * Sets an HttpOnly refresh token cookie scoped strictly to /auth endpoints.
+ */
 export function setRefreshCookie(req: Request, res: Response, refreshToken: string, settings: AppSettings): void {
   const secure = resolveCookieSecure(req, settings);
   res.cookie("refresh_token", refreshToken, {
@@ -63,6 +76,9 @@ export function setRefreshCookie(req: Request, res: Response, refreshToken: stri
   });
 }
 
+/**
+ * Clears the /auth-scoped refresh token cookie cleanly on sign-out or invalid session checks.
+ */
 export function clearRefreshCookie(req: Request, res: Response, settings: AppSettings): void {
   const secure = resolveCookieSecure(req, settings);
   res.clearCookie("refresh_token", {
@@ -73,6 +89,9 @@ export function clearRefreshCookie(req: Request, res: Response, settings: AppSet
   });
 }
 
+/**
+ * Mints a short-lived HS256 JWT access token alongside a persisted hashed refresh session.
+ */
 export function createSession(
   user: User,
   settings: AppSettings,
@@ -95,6 +114,9 @@ export function createSession(
   };
 }
 
+/**
+ * Validates the Authorization Bearer JWT and returns the corresponding persisted User record.
+ */
 export function authenticate(req: Request, settings: AppSettings, appStore: AppStore): User {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
@@ -114,6 +136,9 @@ export function authenticate(req: Request, settings: AppSettings, appStore: AppS
   return user;
 }
 
+/**
+ * Enforces authentication plus server-side role authorization on privileged endpoints.
+ */
 export function requireRoles(req: Request, settings: AppSettings, appStore: AppStore, ...roles: Role[]): User {
   const user = authenticate(req, settings, appStore);
   if (!roles.includes(user.role)) {
@@ -122,6 +147,9 @@ export function requireRoles(req: Request, settings: AppSettings, appStore: AppS
   return user;
 }
 
+/**
+ * Enforces owner-scoped access to an offer record, returning 404 on mismatch to prevent IDOR enumeration.
+ */
 export function getOwnedOffer(offerId: string, owner: User, appStore: AppStore): Offer {
   const offer = appStore.offers.get(offerId);
   if (!offer || offer.owner_id !== owner.id) {
@@ -130,8 +158,11 @@ export function getOwnedOffer(offerId: string, owner: User, appStore: AppStore):
   return offer;
 }
 
+/**
+ * Produces a canonical sorted-key UTF-8 payload for deterministic Ed25519 offer signing and verification.
+ */
 export function canonicalOfferPayload(offer: Offer): Buffer {
-  const parsed = JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>;
+  const parsed = safeParseJsonObject(offer.parsed_json);
   const sortKeys = (obj: unknown): unknown => {
     if (Array.isArray(obj)) return obj.map(sortKeys);
     if (obj && typeof obj === "object") {
@@ -156,6 +187,9 @@ export function canonicalOfferPayload(offer: Offer): Buffer {
   );
 }
 
+/**
+ * Verifies an offer's Ed25519 signature against the issuing company's active or archived unrevoked key version.
+ */
 export function issuerSignatureValid(offer: Offer, appStore: AppStore): boolean {
   if (!offer.company_id || !offer.issuer_signature) return false;
   const company = appStore.companies.get(offer.company_id);
@@ -173,12 +207,18 @@ export function issuerSignatureValid(offer: Offer, appStore: AppStore): boolean 
   return verifyEd25519(company.public_key, payload, offer.issuer_signature);
 }
 
+/**
+ * Prevents self-moderation conflicts of interest by requiring an independent moderator or admin.
+ */
 export function assertModerator(moderator: User, report: FraudReport): void {
   if (!["MODERATOR", "SYSTEM_ADMIN"].includes(moderator.role) || moderator.id === report.reporter_id) {
     throw new DomainError(403, "Forbidden", "An independent moderator is required.");
   }
 }
 
+/**
+ * Checks whether at least two distinct user accounts independently reported the same hashed identifier.
+ */
 export function hasCorroboration(report: FraudReport, appStore: AppStore): boolean {
   const reporters = new Set<string>();
   for (const r of appStore.findReportsByIdentifierHash(report.identifier_hash)) {
@@ -187,12 +227,18 @@ export function hasCorroboration(report: FraudReport, appStore: AppStore): boole
   return reporters.size >= 2;
 }
 
+/**
+ * Verifies that the configured notice waiting window has elapsed since notice was sent.
+ */
 export function noticeElapsed(report: FraudReport, settings: AppSettings): boolean {
   if (!report.notice_sent_at) return false;
   const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * 86_400 * 1000;
   return deadline <= Date.now();
 }
 
+/**
+ * Fetches an issuer-signed offer for PDF/QR artifact download, scoped to the candidate owner or issuing company HR admin.
+ */
 export function getIssuedOfferForArtifact(
   user: User,
   offerId: string,
@@ -214,12 +260,18 @@ export function getIssuedOfferForArtifact(
   return { offer, company };
 }
 
+/**
+ * Computes the effective request origin from forwarded protocol and host headers.
+ */
 export function requestOrigin(req: Request): string {
   const proto = (req.headers["x-forwarded-proto"] as string | undefined) || req.protocol || "http";
   const host = req.headers.host || "localhost:3000";
   return `${proto}://${host}`;
 }
 
+/**
+ * Enforces same-origin CSRF validation when browser Origin, Referer, or Sec-Fetch-Site headers are present.
+ */
 export function assertSameOrigin(req: Request, settings: AppSettings): void {
   const secFetchSite = req.headers["sec-fetch-site"];
   const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";

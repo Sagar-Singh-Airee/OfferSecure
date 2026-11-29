@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { DomainError } from "./domain.js";
 
+/**
+ * Validates untrusted request payloads against a Zod schema, surfacing the first failure as HTTP 422.
+ */
 export function parseWithSchema<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) {

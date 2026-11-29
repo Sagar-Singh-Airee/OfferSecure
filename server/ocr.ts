@@ -8,6 +8,10 @@ export interface OcrResult {
   provider: string;
 }
 
+/**
+ * Invokes an external cloud OCR endpoint only when native PDF/image extraction yields fewer than
+ * 20 readable characters, keeping image/scan fallback deterministic and time-bounded (8s).
+ */
 export async function runOptionalOcr(
   content: Buffer,
   mediaType: string,

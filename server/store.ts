@@ -193,6 +193,10 @@ type WalEntry =
 
 const WAL_COMPACT_THRESHOLD = 100;
 
+/**
+ * Primary persistence store backed by O(1) secondary lookup maps and an
+ * append-only NDJSON write-ahead log with atomic snapshot compaction.
+ */
 export class AppStore {
   users = new Map<string, User>();
   refreshSessions = new Map<string, RefreshSession>();
@@ -202,7 +206,7 @@ export class AppStore {
   fraudReports = new Map<string, FraudReport>();
   auditEvents: AuditEvent[] = [];
 
-  // O(1) Secondary indexes
+  // O(1) Secondary indexes maintained synchronously on every write
   private usersByEmail = new Map<string, User>();
   private usersByFirebaseUid = new Map<string, User>();
   private refreshByHash = new Map<string, RefreshSession>();
@@ -447,6 +451,9 @@ export class AppStore {
     return list;
   }
 
+  /**
+   * Checks whether a sender email domain matches an active BLACKLISTED or UPHELD fraud record.
+   */
   hasBlacklistedDomain(domain: string): boolean {
     const norm = domain.trim().toLowerCase();
     if (!norm) return false;
@@ -462,6 +469,82 @@ export class AppStore {
       if (r && isActiveBlacklist(r)) return true;
     }
     return false;
+  }
+
+  /**
+   * Lists domain-verified companies with active (non-revoked) Ed25519 signing keys.
+   */
+  listVerifiedCompanies(): Array<{
+    id: string;
+    name: string;
+    domain: string;
+    key_version: number;
+    created_at: string;
+  }> {
+    return Array.from(this.companies.values())
+      .filter((c) => c.domain_verified && !c.key_revoked)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        domain: c.domain,
+        key_version: c.key_version ?? 1,
+        created_at: c.created_at.toISOString(),
+      }));
+  }
+
+  /**
+   * Summarizes confirmed blacklisted/upheld fraud records without exposing raw identifiers or PII.
+   */
+  listBlacklistAdvisories(): Array<{
+    reference_id: string;
+    category: string;
+    status: BlacklistState;
+    corroborated_reports: number;
+    decision_date: string;
+  }> {
+    const grouped = new Map<
+      string,
+      {
+        reference_id: string;
+        category: string;
+        status: BlacklistState;
+        reporters: Set<string>;
+        decision_date: Date;
+      }
+    >();
+
+    for (const report of this.fraudReports.values()) {
+      if (report.status !== "BLACKLISTED" && report.status !== "UPHELD") continue;
+      const existing = grouped.get(report.identifier_hash);
+      if (!existing) {
+        grouped.set(report.identifier_hash, {
+          reference_id: report.identifier_hash.slice(0, 12),
+          category: report.category,
+          status: report.status,
+          reporters: new Set([report.reporter_id]),
+          decision_date: report.created_at,
+        });
+      } else {
+        existing.reporters.add(report.reporter_id);
+        if (report.created_at > existing.decision_date) {
+          existing.decision_date = report.created_at;
+        }
+        if (report.status === "UPHELD") {
+          existing.status = "UPHELD";
+        }
+      }
+    }
+
+    return Array.from(grouped.values())
+      .sort((a, b) => b.decision_date.getTime() - a.decision_date.getTime())
+      .map((entry) => ({
+        reference_id: entry.reference_id,
+        category: entry.category,
+        status: entry.status,
+        corroborated_reports: entry.reporters.size,
+        decision_date: entry.decision_date.toISOString(),
+      }));
   }
 
   findUserByEmail(email: string): User | undefined {
@@ -511,6 +594,9 @@ export class AppStore {
     return crypto.createHash("sha256").update(previous + canonical, "utf8").digest("hex");
   }
 
+  /**
+   * Appends a tamper-evident audit entry chained to the previous row's SHA-256 digest.
+   */
   appendAudit(actorId: string | null, eventType: string, payload: Record<string, string>): AuditEvent {
     const prev = this.auditEvents.length > 0
       ? this.auditEvents[this.auditEvents.length - 1].row_hash
@@ -530,6 +616,9 @@ export class AppStore {
     return entry;
   }
 
+  /**
+   * Walks the full audit chain from genesis and flags the first mismatched link if tampered.
+   */
   verifyAuditChain(): { valid: boolean; first_broken_id: number | null; checked: number } {
     let previous = "0".repeat(64);
     for (const event of this.auditEvents) {
@@ -715,6 +804,9 @@ export class AppStore {
     }
   }
 
+  /**
+   * Awaits completion of all queued async WAL append operations.
+   */
   async flushAsync(): Promise<void> {
     if (this.compactTimer) {
       clearImmediate(this.compactTimer);
@@ -746,6 +838,9 @@ export class AppStore {
     this.compactSnapshotSync();
   }
 
+  /**
+   * Atomically rewrites the full snapshot via temp-file rename and truncates the WAL.
+   */
   compactSnapshotSync(): void {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") return;
     this.pendingWalLines = [];
@@ -771,6 +866,9 @@ export class AppStore {
     this.walCount = 0;
   }
 
+  /**
+   * Hydrates the store from disk snapshot and replays any trailing NDJSON WAL entries.
+   */
   loadFromDisk(): boolean {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") {
       return false;
@@ -862,6 +960,9 @@ export class AppStore {
     return true;
   }
 
+  /**
+   * Seeds local demo accounts and Acme Corp issuer keys without overwriting persisted state.
+   */
   async seedDemoData(settings: AppSettings): Promise<void> {
     if (this.seeded) return;
     this.seeded = true;

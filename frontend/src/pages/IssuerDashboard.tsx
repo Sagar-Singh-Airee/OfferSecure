@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, apiUrl, type CompanyProfile, type IssuedOffer } from "../api";
+import { api, downloadProtectedFile, type CompanyProfile, type IssuedOffer } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
 
 export function IssuerDashboard({ token }: { token: string }): JSX.Element {
@@ -11,6 +11,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   const [title, setTitle] = useState("");
   const [baseMinor, setBaseMinor] = useState("");
   const [currency, setCurrency] = useState("INR");
+  const [revokePreviousOnRotate, setRevokePreviousOnRotate] = useState(false);
   const [verifyUrl, setVerifyUrl] = useState("");
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
@@ -80,12 +81,21 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     setNotice("");
     setFailure("");
     try {
-      const res = await api<{ key_version: number }>("/issuer/company/rotate-key", token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revoke_previous: false }),
-      });
-      setNotice(`Rotated company Ed25519 signing key to version v${res.key_version}.`);
+      const res = await api<{ key_version: number; revoke_previous: boolean }>(
+        "/issuer/company/rotate-key",
+        token,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revoke_previous: revokePreviousOnRotate }),
+        },
+      );
+      setNotice(
+        res.revoke_previous
+          ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
+          : `Rotated company Ed25519 signing key to version v${res.key_version}. Prior issued offers remain valid.`,
+      );
+      setRevokePreviousOnRotate(false);
       await cache.invalidateQueries({ queryKey: ["issuer-company"] });
     } catch (err) {
       setFailure(err instanceof Error ? err.message : "Could not rotate key.");
@@ -161,23 +171,11 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     setBusy(`${kind}:${offerId}`);
     setFailure("");
     try {
-      const resp = await fetch(`${apiUrl}/issuer/offers/${offerId}/${kind}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        credentials: "include",
-      });
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Could not download ${kind.toUpperCase()}.`);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      await downloadProtectedFile(
+        `/issuer/offers/${offerId}/${kind}`,
+        token,
+        `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
+      );
     } catch (err) {
       setFailure(err instanceof Error ? err.message : "Download failed.");
     } finally {
@@ -297,23 +295,34 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
             )}
 
             {!company.key_revoked && (
-              <div className="action-row">
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={busy === "rotate-key"}
-                  onClick={() => void rotateKey()}
-                >
-                  {busy === "rotate-key" ? "Rotating…" : "Rotate signing key"}
-                </button>
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={busy === "revoke-key"}
-                  onClick={() => void revokeKey()}
-                >
-                  {busy === "revoke-key" ? "Revoking…" : "Revoke signing key"}
-                </button>
+              <div>
+                <label className="checkbox-row" htmlFor="revoke-prev-keys">
+                  <input
+                    id="revoke-prev-keys"
+                    type="checkbox"
+                    checked={revokePreviousOnRotate}
+                    onChange={(e) => setRevokePreviousOnRotate(e.target.checked)}
+                  />
+                  <span>Revoke prior signing keys on rotation (emergency key compromise)</span>
+                </label>
+                <div className="action-row">
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={busy === "rotate-key"}
+                    onClick={() => void rotateKey()}
+                  >
+                    {busy === "rotate-key" ? "Rotating…" : "Rotate signing key"}
+                  </button>
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={busy === "revoke-key"}
+                    onClick={() => void revokeKey()}
+                  >
+                    {busy === "revoke-key" ? "Revoking…" : "Revoke signing key"}
+                  </button>
+                </div>
               </div>
             )}
           </div>

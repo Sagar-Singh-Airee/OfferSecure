@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import type { User } from "../api";
 import { api } from "../api";
+import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, CopyButton, Page } from "../components/Ui";
 
 export function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX.Element {
@@ -79,6 +80,8 @@ export function CandidateWorkspace({ token, user }: { token: string; user: User 
           )}
         </section>
       </div>
+
+      <EcosystemDirectory token={token} />
     </Page>
   );
 }

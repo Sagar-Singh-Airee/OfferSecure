@@ -1,8 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { api, type User } from "../api";
 import { copy } from "../copy";
 
+/**
+ * Persistent authenticated workspace shell with role-filtered navigation and accessible mobile drawer.
+ */
 export function WorkspaceShell({
   token,
   user,
@@ -16,6 +19,19 @@ export function WorkspaceShell({
 }): JSX.Element {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        menuBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
 
   async function logout(): Promise<void> {
     await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
@@ -40,6 +56,7 @@ export function WorkspaceShell({
           </NavLink>
 
           <button
+            ref={menuBtnRef}
             type="button"
             className="secondary sidebar-menu-toggle"
             aria-expanded={menuOpen}

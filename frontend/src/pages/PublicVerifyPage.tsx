@@ -1,9 +1,10 @@
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import { Alert, LoadingSkeleton } from "../components/Ui";
+import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
 
 export function PublicVerifyPage(): JSX.Element {
+  useDocumentTitle("Issuer Attestation Verification");
   const { publicId = "" } = useParams();
   const result = useQuery({
     queryKey: ["public", publicId],

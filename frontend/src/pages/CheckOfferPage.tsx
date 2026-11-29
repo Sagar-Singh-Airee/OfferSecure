@@ -39,7 +39,7 @@ function DocumentPicker({
         onChange={(event) => onChange(event.target.files?.[0] ?? null)}
       />
       {file && (
-        <small className="eyebrow" style={{ marginTop: "0.65rem" }}>
+        <small className="eyebrow dropzone-ready">
           Ready: {file.name} ({Math.max(1, Math.round(file.size / 1024))} KB)
         </small>
       )}

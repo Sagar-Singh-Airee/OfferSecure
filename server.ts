@@ -11,6 +11,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, "frontend");
 const distDir = path.resolve(frontendRoot, "dist");
 
+/**
+ * Boots the OfferSecure backend API alongside Vite dev middleware (development)
+ * or prebuilt static frontend assets (production) with graceful WAL flush on exit.
+ */
 async function main(): Promise<void> {
   const settings = getSettings();
   store.setDataFilePath(settings.dataFilePath);

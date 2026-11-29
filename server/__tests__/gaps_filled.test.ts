@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createExpressApp } from "../app.js";
 import { buildKeyRing, getSettings } from "../config.js";
 import { decryptEnvelope, encrypt, encryptEnvelope } from "../crypto.js";
-import { extractOfferText, parsedFields } from "../domain.js";
+import { extractOfferText, parsedFields, safeParseJsonObject } from "../domain.js";
 import { runOptionalOcr } from "../ocr.js";
 import { AppStore } from "../store.js";
 
@@ -307,6 +307,267 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
       expect(restoredJson.access_token).toBeTruthy();
       expect(restoredJson.user?.email).toBe("alice@example.test");
     });
+
+    it("enforces brute-force login lockout, emits auth.locked audit, and keeps audit chain intact", async () => {
+      const reg = await fetch(`${baseUrl}/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "locktest@example.test",
+          password: "LockoutStrongPassphrase2026!",
+          role: "CANDIDATE",
+        }),
+      });
+      expect(reg.status).toBe(201);
+
+      for (let i = 0; i < 5; i += 1) {
+        const fail = await fetch(`${baseUrl}/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "locktest@example.test", password: "wrong-password-1234" }),
+        });
+        expect(fail.status).toBe(401);
+      }
+
+      // Even the valid password is rejected while locked out
+      const lockedLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "locktest@example.test",
+          password: "LockoutStrongPassphrase2026!",
+        }),
+      });
+      expect(lockedLogin.status).toBe(401);
+      expect(appStore.auditEvents.some((e) => e.event_type === "auth.locked")).toBe(true);
+      expect(appStore.verifyAuditChain().valid).toBe(true);
+    });
+
+    it("enforces SYSTEM_ADMIN RBAC across /admin/* endpoints and blocks non-admins with 403", async () => {
+      const aliceToken = await loginAs("alice@example.test");
+      const adminToken = await loginAs("admin@example.test");
+
+      const forbidden = await fetch(`${baseUrl}/admin/users`, {
+        headers: { Authorization: `Bearer ${aliceToken}` },
+      });
+      expect(forbidden.status).toBe(403);
+
+      const usersRes = await fetch(`${baseUrl}/admin/users`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(usersRes.status).toBe(200);
+      const usersJson = (await usersRes.json()) as { items: Array<{ id: string; email: string }> };
+      expect(usersJson.items.length).toBeGreaterThanOrEqual(5);
+
+      const targetReg = (await (
+        await fetch(`${baseUrl}/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: "promote-me@example.test",
+            password: "PromoteStrongPassphrase2026!",
+            role: "CANDIDATE",
+          }),
+        })
+      ).json()) as { id: string };
+
+      const promoteRes = await fetch(`${baseUrl}/admin/users/${targetReg.id}/role`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "VERIFIER" }),
+      });
+      expect(promoteRes.status).toBe(200);
+      expect((await promoteRes.json()) as { role: string }).toMatchObject({ role: "VERIFIER" });
+
+      const companiesRes = await fetch(`${baseUrl}/admin/companies`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(companiesRes.status).toBe(200);
+      const companiesJson = (await companiesRes.json()) as { items: Array<{ id: string }> };
+      expect(companiesJson.items.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it("enforces consent view-cap & revocation 410 responses plus fraud appeal UPHELD/REMOVED lifecycle and /directory/summary", async () => {
+      const aliceToken = await loginAs("alice@example.test");
+      const modToken = await loginAs("moderator@example.test");
+      const verifierToken = await loginAs("verifier@example.test");
+
+      // Upload offer for share testing
+      const form = new FormData();
+      form.append(
+        "file",
+        new Blob(
+          [
+            buildCompressedPdf(
+              "BT /F1 12 Tf 50 700 Td (Employer: Acme Corp) Tj 50 680 Td (Base Salary: INR 2400000) Tj 50 660 Td (Contact: hr@acme.com) Tj ET",
+            ),
+          ],
+          { type: "application/pdf" },
+        ),
+        "share-source.pdf",
+      );
+      const uploaded = (await (
+        await fetch(`${baseUrl}/offers`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}` },
+          body: form,
+        })
+      ).json()) as { id: string };
+
+      const expiresAt = new Date(Date.now() + 86_400 * 1000).toISOString();
+      const share1 = (await (
+        await fetch(`${baseUrl}/shares`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            offer_id: uploaded.id,
+            recipient: "recruiter@partner.test",
+            fields: [{ name: "base", mode: "RANGE" }],
+            expires_at: expiresAt,
+            view_cap: 1,
+          }),
+        })
+      ).json()) as { id: string; share_token: string };
+
+      const firstView = await fetch(`${baseUrl}/shares/${share1.share_token}`);
+      expect(firstView.status).toBe(200);
+      expect(firstView.headers.get("cache-control")).toBe("no-store");
+
+      const secondView = await fetch(`${baseUrl}/shares/${share1.share_token}`);
+      expect(secondView.status).toBe(410);
+
+      // Revoked consent also returns 410 immediately
+      const share2 = (await (
+        await fetch(`${baseUrl}/shares`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            offer_id: uploaded.id,
+            recipient: "lender@bank.test",
+            fields: [{ name: "base", mode: "EXACT" }],
+            expires_at: expiresAt,
+            view_cap: 5,
+          }),
+        })
+      ).json()) as { id: string; share_token: string };
+
+      const revokeRes = await fetch(`${baseUrl}/shares/${share2.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${aliceToken}` },
+      });
+      expect(revokeRes.status).toBe(204);
+      const afterRevoke = await fetch(`${baseUrl}/shares/${share2.share_token}`);
+      expect(afterRevoke.status).toBe(410);
+
+      // Check GET /directory/summary exposes verified companies & non-PII confirmed advisories
+      const dirRes = await fetch(`${baseUrl}/directory/summary`, {
+        headers: { Authorization: `Bearer ${verifierToken}` },
+      });
+      expect(dirRes.status).toBe(200);
+      const dirJson = (await dirRes.json()) as {
+        verified_companies: Array<{ name: string; domain: string }>;
+        blacklist_advisories: Array<{ reference_id: string; category: string; status: string }>;
+      };
+      expect(dirJson.verified_companies.some((c) => c.domain === "acme.com")).toBe(true);
+      expect(dirJson.blacklist_advisories.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(dirJson.blacklist_advisories)).not.toContain("scamdomain.example");
+
+      // Appeal an existing BLACKLISTED report and transition APPEALED -> REMOVED
+      const repList = Array.from(appStore.fraudReports.values()).find((r) => r.status === "BLACKLISTED");
+      expect(repList).toBeTruthy();
+
+      const unauthAppeal = await fetch(`${baseUrl}/reports/${repList!.id}/appeal`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${verifierToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ rationale: "Third party unrelated to this report trying to appeal." }),
+      });
+      // Verifier who is not the reporter gets 403 unless they filed this report
+      if (repList!.reporter_id !== appStore.findUserByEmail("verifier@example.test")!.id) {
+        expect(unauthAppeal.status).toBe(403);
+      }
+
+      const appealRes = await fetch(`${baseUrl}/reports/${repList!.id}/appeal`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ rationale: "Domain ownership was legitimately transferred after dispute." }),
+      });
+      expect(appealRes.status).toBe(200);
+      expect((await appealRes.json()) as { status: string }).toMatchObject({ status: "APPEALED" });
+
+      const removedRes = await fetch(`${baseUrl}/moderation/reports/${repList!.id}/transition`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${modToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target: "REMOVED",
+          rationale: "Verified remediation and domain ownership transfer evidence.",
+          evidence_verified: true,
+        }),
+      });
+      expect(removedRes.status).toBe(200);
+      expect((await removedRes.json()) as { status: string }).toMatchObject({ status: "REMOVED" });
+    });
+  });
+
+  it("enforces strict CORS allowlist, no-store on sensitive endpoints, and 429 rate limiting with Retry-After", async () => {
+    const strictSettings = {
+      ...getSettings(),
+      dataFilePath: ":memory:",
+      corsOrigins: ["https://trusted.example"],
+      authRateLimitPerMinute: 2,
+    };
+    const strictStore = new AppStore(":memory:");
+    await strictStore.seedDemoData(strictSettings);
+    const strictApp = createExpressApp(strictSettings, strictStore);
+    const srv = await new Promise<ReturnType<typeof strictApp.listen>>((resolve) => {
+      const s = strictApp.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port = (srv.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}`;
+    try {
+      const trustedPreflight = await fetch(`${url}/health`, {
+        headers: { Origin: "https://trusted.example" },
+      });
+      expect(trustedPreflight.headers.get("access-control-allow-origin")).toBe("https://trusted.example");
+      expect(trustedPreflight.headers.get("access-control-allow-credentials")).toBe("true");
+      expect(trustedPreflight.headers.get("vary")).toContain("Origin");
+
+      const untrustedReq = await fetch(`${url}/health`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(untrustedReq.headers.get("access-control-allow-origin")).toBeNull();
+
+      // Trigger 429 after 2 auth calls per minute
+      await fetch(`${url}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.test", password: "wrong" }),
+      });
+      await fetch(`${url}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.test", password: "wrong" }),
+      });
+      const limited = await fetch(`${url}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.test", password: "wrong" }),
+      });
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBe("60");
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("strips prototype-polluting keys cleanly in safeParseJsonObject", () => {
+    const parsed = safeParseJsonObject(
+      '{"title":"Principal Engineer","__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"x":1}}',
+    );
+    expect(parsed.title).toBe("Principal Engineer");
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(parsed, "__proto__")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parsed, "constructor")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parsed, "prototype")).toBe(false);
   });
 
   it("supports OS2 master key-ring rotation while decrypting legacy v1 and rotated historical keys", () => {

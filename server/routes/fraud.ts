@@ -21,6 +21,10 @@ import {
   uuidSchema,
 } from "../validation.js";
 
+/**
+ * Extracts a normalized domain portion from an email address or bare domain query
+ * so confirmed domain-wide fraud reports flag related recruiter addresses.
+ */
 function extractIdentifierDomain(identifier: string): string | null {
   const norm = identifier.trim().toLowerCase();
   if (norm.includes("@")) {
@@ -31,6 +35,9 @@ function extractIdentifierDomain(identifier: string): string | null {
   return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(norm) ? norm : null;
 }
 
+/**
+ * Registers fraud reporting, appeals, blacklist screening, verified directory, and moderation routes.
+ */
 export function createFraudRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
 
@@ -129,6 +136,14 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
         category: r.category,
         decision_date: r.created_at.toISOString(),
       })),
+    });
+  });
+
+  router.get("/directory/summary", (req: Request, res: Response) => {
+    requireRoles(req, settings, appStore, "CANDIDATE", "VERIFIER", "HR_ADMIN", "MODERATOR", "SYSTEM_ADMIN");
+    res.json({
+      verified_companies: appStore.listVerifiedCompanies(),
+      blacklist_advisories: appStore.listBlacklistAdvisories(),
     });
   });
 

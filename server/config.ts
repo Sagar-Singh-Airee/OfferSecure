@@ -32,6 +32,10 @@ export interface AppSettings {
   cookieSecureOverride: boolean | null;
 }
 
+/**
+ * Parses comma-delimited `MASTER_KEYS` entries (`keyId:base64urlKey`), preserving the legacy
+ * `v1` key derived from `MASTER_KEY` so older ciphertexts remain decryptable after rotation.
+ */
 export function buildKeyRing(
   masterKeyBytes: Buffer,
   masterKeysEnv = "",
@@ -68,6 +72,9 @@ export function buildKeyRing(
   return { activeKeyId, keyRing };
 }
 
+/**
+ * Resolves runtime configuration from environment variables and enforces production secret hygiene.
+ */
 export function getSettings(): AppSettings {
   const env = (process.env.ENV || "demo").toLowerCase();
   const isProdStrict = env === "production";

@@ -25,6 +25,70 @@ import {
   uuidSchema,
 } from "../validation.js";
 
+interface RotatedSession {
+  accessToken: string;
+  user: User;
+}
+
+/**
+ * Validates and rotates an HttpOnly refresh token cookie into a fresh session.
+ * Returns null only when allowAnonymous is true, allowing browser bootstrap checks
+ * on GET /auth/session to avoid noisy 401 console errors on public landing pages.
+ */
+function rotateRefreshSession(
+  req: Request,
+  res: Response,
+  settings: AppSettings,
+  appStore: AppStore,
+  allowAnonymous: boolean,
+): RotatedSession | null {
+  assertSameOrigin(req, settings);
+  const refreshToken = req.cookies?.refresh_token as string | undefined;
+  const rejectOrAnon = (): null => {
+    if (allowAnonymous) {
+      clearRefreshCookie(req, res, settings);
+      return null;
+    }
+    throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
+  };
+
+  if (!refreshToken) return rejectOrAnon();
+
+  const record = appStore.findRefreshByHash(tokenHash(refreshToken));
+  const now = new Date();
+  if (!record || record.revoked_at || record.expires_at <= now) {
+    return rejectOrAnon();
+  }
+  const user = appStore.users.get(record.user_id);
+  if (!user) {
+    return rejectOrAnon();
+  }
+
+  // Revoke prior refresh handle immediately to detect and block token replay.
+  record.revoked_at = now;
+  appStore.saveSession(record);
+
+  const newToken = randomToken(32);
+  appStore.addRefreshSession({
+    id: crypto.randomUUID(),
+    user_id: user.id,
+    token_hash: tokenHash(newToken),
+    expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
+    revoked_at: null,
+    created_at: now,
+  });
+  appStore.appendAudit(user.id, "auth.refreshed", { user_id_hash: user.id });
+  setRefreshCookie(req, res, newToken, settings);
+
+  return {
+    accessToken: issueAccessToken(user.id, user.role, settings),
+    user,
+  };
+}
+
+/**
+ * Registers authentication, session lifecycle, registration, and health endpoints.
+ */
 export function createAuthRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
 
@@ -79,11 +143,17 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
           if (user.failed_logins >= 5) {
             const mins = Math.min(30, 2 ** (user.failed_logins - 5));
             user.locked_until = new Date(now.getTime() + mins * 60_000);
+            appStore.appendAudit(user.id, "auth.locked", {
+              user_id_hash: user.id,
+              failed_logins: String(user.failed_logins),
+              lock_minutes: String(mins),
+            });
           }
           appStore.saveUser(user);
         }
         throw new DomainError(401, "Authentication failed", "Invalid email or password.");
       }
+
       user.failed_logins = 0;
       user.locked_until = null;
       appStore.saveUser(user);
@@ -159,78 +229,25 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
   });
 
   router.get("/auth/session", (req: Request, res: Response) => {
-    assertSameOrigin(req, settings);
-    res.setHeader("Cache-Control", "no-store");
-    const refreshToken = req.cookies?.refresh_token as string | undefined;
-    if (!refreshToken) {
+    const rotated = rotateRefreshSession(req, res, settings, appStore, true);
+    if (!rotated) {
       res.json({ authenticated: false });
       return;
     }
-    const record = appStore.findRefreshByHash(tokenHash(refreshToken));
-    const now = new Date();
-    if (!record || record.revoked_at || record.expires_at <= now) {
-      clearRefreshCookie(req, res, settings);
-      res.json({ authenticated: false });
-      return;
-    }
-    const user = appStore.users.get(record.user_id);
-    if (!user) {
-      clearRefreshCookie(req, res, settings);
-      res.json({ authenticated: false });
-      return;
-    }
-    record.revoked_at = now;
-    appStore.saveSession(record);
-    const newToken = randomToken(32);
-    const nextId = crypto.randomUUID();
-    appStore.addRefreshSession({
-      id: nextId,
-      user_id: user.id,
-      token_hash: tokenHash(newToken),
-      expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
-      revoked_at: null,
-      created_at: now,
-    });
-    appStore.appendAudit(user.id, "auth.refreshed", { user_id_hash: user.id });
-    setRefreshCookie(req, res, newToken, settings);
     res.json({
       authenticated: true,
-      access_token: issueAccessToken(user.id, user.role, settings),
+      access_token: rotated.accessToken,
       token_type: "bearer",
-      user: { id: user.id, email: user.email, role: user.role },
+      user: { id: rotated.user.id, email: rotated.user.email, role: rotated.user.role },
     });
   });
 
   router.post("/auth/refresh", (req: Request, res: Response) => {
-    assertSameOrigin(req, settings);
-    const refreshToken = req.cookies?.refresh_token as string | undefined;
-    if (!refreshToken) {
+    const rotated = rotateRefreshSession(req, res, settings, appStore, false);
+    if (!rotated) {
       throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
     }
-    const record = appStore.findRefreshByHash(tokenHash(refreshToken));
-    const now = new Date();
-    if (!record || record.revoked_at || record.expires_at <= now) {
-      throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
-    }
-    const user = appStore.users.get(record.user_id);
-    if (!user) {
-      throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
-    }
-    record.revoked_at = now;
-    appStore.saveSession(record);
-    const newToken = randomToken(32);
-    const nextId = crypto.randomUUID();
-    appStore.addRefreshSession({
-      id: nextId,
-      user_id: user.id,
-      token_hash: tokenHash(newToken),
-      expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
-      revoked_at: null,
-      created_at: now,
-    });
-    appStore.appendAudit(user.id, "auth.refreshed", { user_id_hash: user.id });
-    setRefreshCookie(req, res, newToken, settings);
-    res.json({ access_token: issueAccessToken(user.id, user.role, settings), token_type: "bearer" });
+    res.json({ access_token: rotated.accessToken, token_type: "bearer" });
   });
 
   router.post("/auth/logout", (req: Request, res: Response) => {

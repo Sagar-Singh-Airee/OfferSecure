@@ -1076,9 +1076,43 @@ a.secondary:hover {
   box-shadow: var(--shadow-md);
 }
 
-:focus-visible {
-  outline: 3px solid var(--accent);
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
+}
+
+.dropzone-ready {
+  margin-top: 0.65rem;
+}
+
+.section-head-row--spaced {
+  margin-bottom: 0.75rem;
+}
+
+.section-head-row--spaced h2 {
+  margin-bottom: 0;
+}
+
+.offer-row-main {
+  flex: 1;
+}
+
+.result-block {
+  margin-top: 1rem;
+}
+
+.hero-illustration {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #f1efe9;
+}
+
+.spacer-top {
+  margin-top: 1.5rem;
 }
 
 /* ── Landing Page (3-Zone Top Bar, Hero Split, Strip, Asymmetric Bento) ── */

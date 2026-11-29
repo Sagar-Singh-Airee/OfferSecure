@@ -1,7 +1,7 @@
 import { FormEvent, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type User } from "../api";
-import { Alert } from "../components/Ui";
+import { Alert, useDocumentTitle } from "../components/Ui";
 import { copy } from "../copy";
 import {
   firebaseEnabled,
@@ -22,6 +22,7 @@ const DEMO_ACCOUNTS = [
 export function AuthPage({ onReady }: { onReady: (token: string, user: User) => void }): JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const [registering, setRegistering] = useState(searchParams.get("mode") === "register");
+  useDocumentTitle(registering ? "Create Workspace" : "Sign In");
   const [role, setRole] = useState<"CANDIDATE" | "VERIFIER">("CANDIDATE");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

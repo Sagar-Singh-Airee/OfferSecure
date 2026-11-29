@@ -10,6 +10,9 @@ import {
   uuidSchema,
 } from "../validation.js";
 
+/**
+ * Registers SYSTEM_ADMIN user-role governance and emergency company key-revocation routes.
+ */
 export function createAdminRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
 

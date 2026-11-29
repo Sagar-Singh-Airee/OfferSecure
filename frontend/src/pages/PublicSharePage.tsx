@@ -1,10 +1,11 @@
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import { Alert, LoadingSkeleton } from "../components/Ui";
+import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
 import { formatMinor } from "../utils/format";
 
 export function PublicSharePage(): JSX.Element {
+  useDocumentTitle("Pay Passport Record");
   const { token = "" } = useParams();
   const result = useQuery({
     queryKey: ["public-share", token],

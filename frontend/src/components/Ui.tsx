@@ -1,7 +1,19 @@
-import { Component, type ErrorInfo, type ReactNode, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect, useState } from "react";
 import type { SignalLevel, Trust } from "../api";
 import { copy } from "../copy";
 
+/**
+ * Synchronizes the browser document title on route changes for screen-reader and tab clarity.
+ */
+export function useDocumentTitle(title: string, exact = false): void {
+  useEffect(() => {
+    document.title = exact ? title : `${title} — ${copy.appName}`;
+  }, [title, exact]);
+}
+
+/**
+ * React error boundary displaying a clean recovery screen if a workspace view crashes.
+ */
 export class ErrorBoundary extends Component<
   { children: ReactNode },
   { hasError: boolean; message: string }
@@ -90,6 +102,9 @@ export function TrustBadge({ value }: { value: Trust | null }): JSX.Element {
   );
 }
 
+/**
+ * Maps deterministic fraud/integrity signal severity levels to consistent badge metadata.
+ */
 export function signalStatusMeta(level: SignalLevel): { cls: string; text: string } {
   switch (level) {
     case "HARD_RED_FLAG":
@@ -105,6 +120,7 @@ export function signalStatusMeta(level: SignalLevel): { cls: string; text: strin
 
 export function RiskMeter({ score, trust }: { score: number; trust: Trust }): JSX.Element {
   const clamped = Math.max(0, Math.min(100, score));
+  const valueText = `${clamped} out of 100 risk score (${trust.toLowerCase()})`;
   return (
     <div
       className="meter"
@@ -112,6 +128,7 @@ export function RiskMeter({ score, trust }: { score: number; trust: Trust }): JS
       aria-valuenow={clamped}
       aria-valuemin={0}
       aria-valuemax={100}
+      aria-valuetext={valueText}
       aria-label={`Risk score ${clamped} out of 100`}
     >
       <div
@@ -146,13 +163,16 @@ export function Page({
   title,
   subtitle,
   eyebrow = copy.appName,
+  documentTitle,
   children,
 }: {
   title: string;
   subtitle: string;
   eyebrow?: string;
+  documentTitle?: string;
   children: React.ReactNode;
 }): JSX.Element {
+  useDocumentTitle(documentTitle ?? title);
   return (
     <main className="workspace-main" id="main-content" tabIndex={-1}>
       <header className="page-header">

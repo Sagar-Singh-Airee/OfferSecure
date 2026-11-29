@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
 import { decryptEnvelope, encryptEnvelope, randomToken, tokenHash } from "../crypto.js";
-import { consentIsActive, DomainError, transitionConsent } from "../domain.js";
+import { consentIsActive, DomainError, safeParseJsonObject, transitionConsent } from "../domain.js";
 import { getOwnedOffer, requireRoles } from "../http.js";
 import type { AppStore } from "../store.js";
 import {
@@ -12,6 +12,9 @@ import {
   uuidSchema,
 } from "../validation.js";
 
+/**
+ * Registers consent-based Pay Passport creation, retrieval, view-cap enforcement, and revocation routes.
+ */
 export function createSharesRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
 
@@ -35,7 +38,7 @@ export function createSharesRouter(settings: AppSettings, appStore: AppStore): e
       throw new DomainError(422, "Invalid expiry", "Consent must expire within 30 days.");
     }
 
-    const parsed = JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>;
+    const parsed = safeParseJsonObject(offer.parsed_json);
     const sourceNames: Record<string, string> = {
       base: "base_minor",
       bonus: "bonus_minor",
@@ -92,7 +95,7 @@ export function createSharesRouter(settings: AppSettings, appStore: AppStore): e
       expires_at: consent.expires_at.toISOString(),
       view_count: consent.view_count,
       view_cap: consent.view_cap,
-      fields: JSON.parse(consent.fields_json) as Record<string, string>,
+      fields: safeParseJsonObject(consent.fields_json) as Record<string, string>,
     }));
     res.json({ items, total: allOwned.length, limit, offset });
   });
@@ -107,10 +110,10 @@ export function createSharesRouter(settings: AppSettings, appStore: AppStore): e
     if (!consentIsActive(consent.state, consent.expires_at, now) || consent.view_count >= consent.view_cap) {
       throw new DomainError(410, "Share unavailable", "This share has expired, been revoked, or reached its view limit.");
     }
-    const values = JSON.parse(
+    const values = safeParseJsonObject(
       decryptEnvelope(consent.encrypted_values, settings, Buffer.from(consent.owner_id)).toString("utf8"),
-    ) as Record<string, unknown>;
-    const fields = JSON.parse(consent.fields_json) as Record<string, string>;
+    );
+    const fields = safeParseJsonObject(consent.fields_json) as Record<string, string>;
     const disclosed: Record<string, unknown> = {};
     for (const [name, mode] of Object.entries(fields)) {
       if (!(name in values)) continue;

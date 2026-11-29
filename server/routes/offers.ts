@@ -12,6 +12,7 @@ import {
   lshBands,
   parsedFields,
   safeExtension,
+  safeParseJsonObject,
   sha256Fingerprint,
   simhash64,
   validateUpload,
@@ -35,6 +36,9 @@ const FREE_EMAILS = new Set([
 
 const KNOWN_DOMAINS = new Set(["acme.com", "globex.com", "megabank.com", "acme.test"]);
 
+/**
+ * Registers candidate/HR offer upload, extraction, risk scoring, signal inspection, and AI explanation routes.
+ */
 export function createOffersRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
   const upload = multer({
@@ -135,7 +139,7 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
       trust_level: offer.trust_level,
       risk_score: offer.risk_score,
       created_at: offer.created_at.toISOString(),
-      parsed: JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>,
+      parsed: safeParseJsonObject(offer.parsed_json),
     });
   });
 
@@ -143,7 +147,7 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
-    const parsed = JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>;
+    const parsed = safeParseJsonObject(offer.parsed_json);
     const bands = lshBands(offer.simhash);
     const candidates = appStore.findCrossAccountLshCandidates(user.id, bands);
 
@@ -306,7 +310,7 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
-    const stored = JSON.parse(offer.assessment_json || "{}") as {
+    const stored = safeParseJsonObject(offer.assessment_json) as {
       signals?: Array<{ name: string; level: string; evidence: string }>;
       reasons?: string[];
     };
@@ -325,7 +329,7 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
-    const stored = JSON.parse(offer.assessment_json || "{}") as { reasons?: string[] };
+    const stored = safeParseJsonObject(offer.assessment_json) as { reasons?: string[] };
     const reasons = stored.reasons ?? [];
     const trustLevel: TrustLevel = offer.trust_level ?? "YELLOW";
     const riskScore = offer.risk_score ?? 0;

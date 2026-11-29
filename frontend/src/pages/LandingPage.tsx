@@ -1,11 +1,13 @@
 import { FormEvent, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useDocumentTitle } from "../components/Ui";
 import { copy } from "../copy";
 
 const HERO_IMAGE_URL = "/assets/images/hero_trust_vault_1795961118410.jpg";
 const PASSPORT_IMAGE_URL = "/assets/images/showcase_pay_passport_1795961119169.jpg";
 
 export function LandingPage(): JSX.Element {
+  useDocumentTitle("OfferSecure — Recruitment Offer Integrity & Consent", true);
   const navigate = useNavigate();
   const [publicId, setPublicId] = useState("");
   const [heroLoaded, setHeroLoaded] = useState(true);

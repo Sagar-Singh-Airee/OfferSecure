@@ -3,7 +3,7 @@ import dns from "node:dns/promises";
 import express, { type NextFunction, type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
 import { decryptEnvelope, encryptEnvelope, generateEd25519KeyPair, randomToken, signEd25519 } from "../crypto.js";
-import { DomainError, renderOfferPdf, renderVerificationQrSvg } from "../domain.js";
+import { DomainError, renderOfferPdf, renderVerificationQrSvg, safeParseJsonObject } from "../domain.js";
 import {
   canonicalOfferPayload,
   getIssuedOfferForArtifact,
@@ -21,6 +21,10 @@ import {
   verifyDomainSchema,
 } from "../validation.js";
 
+/**
+ * Registers HR issuer company onboarding, DNS TXT verification, Ed25519 key lifecycle,
+ * signed offer issuance, artifact downloads, and public /verify attestation routes.
+ */
 export function createIssuerRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
 
@@ -225,7 +229,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
       return;
     }
     const items = appStore.listOffersForCompany(user.company_id).map((item) => {
-      const parsed = JSON.parse(item.parsed_json || "{}") as { title?: string; currency?: string };
+      const parsed = safeParseJsonObject(item.parsed_json) as { title?: string; currency?: string };
       return {
         id: item.id,
         public_id: item.public_id,
@@ -314,7 +318,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const { offer, company } = getIssuedOfferForArtifact(user, offerId, appStore);
-    const parsed = JSON.parse(offer.parsed_json || "{}") as {
+    const parsed = safeParseJsonObject(offer.parsed_json) as {
       title?: string;
       currency?: string;
       base_minor?: number;

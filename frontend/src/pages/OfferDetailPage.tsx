@@ -3,36 +3,13 @@ import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
-  apiUrl,
+  downloadProtectedFile,
   type Assessment,
   type OfferDetail,
-  type Signal,
   type SignalsResponse,
 } from "../api";
-import { Alert, LoadingSkeleton, Page, RiskMeter, TrustBadge } from "../components/Ui";
-
-function formatMinor(minor: unknown, currency = "INR"): string {
-  if (typeof minor !== "number") return String(minor ?? "—");
-  const major = minor / 100;
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(major);
-  } catch {
-    return `${currency} ${major.toLocaleString()}`;
-  }
-}
-
-function signalBadge(level: Signal["level"]): { cls: string; text: string } {
-  switch (level) {
-    case "HARD_RED_FLAG":
-      return { cls: "badge badge--red", text: "Critical flag" };
-    case "RISK":
-      return { cls: "badge badge--yellow", text: "Risk signal" };
-    case "POSITIVE":
-      return { cls: "badge badge--green", text: "Verified" };
-    default:
-      return { cls: "badge badge--neutral", text: "Info" };
-  }
-}
+import { Alert, LoadingSkeleton, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
+import { formatMinor } from "../utils/format";
 
 export function OfferDetailPage({ token }: { token: string }): JSX.Element {
   const { offerId = "" } = useParams();
@@ -94,23 +71,11 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
     setBusy(kind);
     setFailure("");
     try {
-      const resp = await fetch(`${apiUrl}/issuer/offers/${offerId}/${kind}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        credentials: "include",
-      });
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Could not download ${kind.toUpperCase()} artifact.`);
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      await downloadProtectedFile(
+        `/issuer/offers/${offerId}/${kind}`,
+        token,
+        `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
+      );
     } catch (err) {
       setFailure(err instanceof Error ? err.message : "Download failed.");
     } finally {
@@ -279,7 +244,7 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
               {signals.data && (
                 <div className="signal-list">
                   {signals.data.signals.map((sig, idx) => {
-                    const badge = signalBadge(sig.level);
+                    const badge = signalStatusMeta(sig.level);
                     return (
                       <div
                         className={`signal-item signal-item--${sig.level.toLowerCase()}`}

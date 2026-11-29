@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
+import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, Page } from "../components/Ui";
 
 export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
@@ -55,7 +56,7 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
         </form>
         {failure && <Alert variant="error" message={failure} />}
         {matches && (
-          <div aria-live="polite" style={{ marginTop: "1rem" }}>
+          <div aria-live="polite" className="result-block">
             <h2>Lookup result</h2>
             {matches.length === 0 ? (
               <Alert variant="ok" message="No confirmed restricted record was found." />
@@ -74,6 +75,8 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
           </div>
         )}
       </section>
+
+      <EcosystemDirectory token={token} />
     </Page>
   );
 }

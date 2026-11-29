@@ -11,6 +11,9 @@ import { createOffersRouter } from "./routes/offers.js";
 import { createSharesRouter } from "./routes/shares.js";
 import { store, type AppStore } from "./store.js";
 
+/**
+ * Mounts sliding-window rate limiting, all domain routers, and RFC 9457 error serialization.
+ */
 export function createApiRouter(settings: AppSettings, appStore: AppStore = store): express.Router {
   const router = express.Router();
   const rateLimiter = new RollingWindowRateLimiter();
@@ -27,7 +30,7 @@ export function createApiRouter(settings: AppSettings, appStore: AppStore = stor
     ) {
       bucket = ["public-verify", settings.publicVerifyPerMinute];
     } else if (
-      ["/offers", "/reports", "/shares", "/blacklist"].includes(p) ||
+      ["/offers", "/reports", "/shares", "/blacklist", "/directory/summary"].includes(p) ||
       p.startsWith("/offers/") ||
       p.startsWith("/shares/") ||
       p.startsWith("/moderation/")

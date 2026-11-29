@@ -14,14 +14,18 @@ import { WorkspaceShell } from "../components/WorkspaceShell";
 import { AccountSettings } from "../pages/AccountSettings";
 import { AdminDashboard } from "../pages/AdminDashboard";
 import { AuthPage } from "../pages/AuthPage";
+import { CandidateWorkspace } from "../pages/CandidateWorkspace";
 import { CheckOfferPage } from "../pages/CheckOfferPage";
 import { IssuerDashboard } from "../pages/IssuerDashboard";
 import { LandingPage } from "../pages/LandingPage";
 import { ModeratorDashboard } from "../pages/ModeratorDashboard";
+import { OfferDetailPage } from "../pages/OfferDetailPage";
 import { OffersPage } from "../pages/OffersPage";
 import { PayPassportPage } from "../pages/PayPassportPage";
+import { PublicSharePage } from "../pages/PublicSharePage";
 import { PublicVerifyPage } from "../pages/PublicVerifyPage";
 import { ReportFraudPage } from "../pages/ReportFraudPage";
+import { VerifierWorkspace } from "../pages/VerifierWorkspace";
 
 function renderWithQuery(ui: ReactNode, initialPath = "/"): ReturnType<typeof render> {
   const client = new QueryClient({
@@ -315,5 +319,203 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
       expect(contrast(fgHex!, bgHex!), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
     expect(contrast("#ffffff", vars.get("--brand")!)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("renders OfferDetailPage, PublicSharePage, CandidateWorkspace, and VerifierWorkspace cleanly with dynamic document.title and axe checks", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/offers/offer-123/signals")) {
+        return new Response(
+          JSON.stringify({
+            risk_score: 10,
+            trust_level: "GREEN",
+            signals: [{ name: "domain", level: "POSITIVE", evidence: "acme.com" }],
+            reasons: ["Email domain matches a registered and verified company."],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/offers/offer-123")) {
+        return new Response(
+          JSON.stringify({
+            id: "offer-123",
+            filename: "acme-signed.pdf",
+            public_id: "pub-123",
+            state: "VERIFIED",
+            trust_level: "GREEN",
+            risk_score: 10,
+            created_at: new Date().toISOString(),
+            parsed: {
+              employer: "Acme Corp",
+              candidate_name: "Alice",
+              designation: "Principal Security Engineer",
+              base_minor: 280_000_000,
+              currency: "INR",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/shares/share-tok-1")) {
+        return new Response(
+          JSON.stringify({
+            fields: {
+              currency: "INR",
+              base: 240_000_000,
+              bonus: { minimum_minor: 18_000_000, maximum_minor: 22_000_000 },
+              equity: "Hidden by candidate",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/directory/summary")) {
+        return new Response(
+          JSON.stringify({
+            verified_companies: [
+              { id: "c1", name: "Acme Corp", domain: "acme.com", key_version: 2, created_at: new Date().toISOString() },
+            ],
+            blacklist_advisories: [
+              {
+                reference_id: "deadbeef1234",
+                category: "fake recruiter",
+                status: "BLACKLISTED",
+                corroborated_reports: 2,
+                decision_date: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/blacklist")) {
+        return new Response(JSON.stringify({ matches: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const candidate: User = { id: "u1", email: "alice@example.test", role: "CANDIDATE" };
+    const verifier: User = { id: "u2", email: "verifier@example.test", role: "VERIFIER" };
+
+    // OfferDetailPage + RiskMeter aria-valuetext + dynamic document.title
+    const detailView = renderWithQuery(
+      <WorkspaceShell token="tok" user={candidate} signOut={vi.fn()}>
+        <Routes>
+          <Route path="/offers/:offerId" element={<OfferDetailPage token="tok" />} />
+        </Routes>
+      </WorkspaceShell>,
+      "/offers/offer-123",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Principal Security Engineer" })).toBeTruthy(),
+    );
+    expect(document.title).toContain("Principal Security Engineer");
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toContain("10 out of 100");
+    await assertNoAxeViolations(detailView.container);
+    detailView.unmount();
+
+    // PublicSharePage
+    const shareView = renderWithQuery(
+      <Routes>
+        <Route path="/share/:token" element={<PublicSharePage />} />
+      </Routes>,
+      "/share/share-tok-1",
+    );
+    await waitFor(() => expect(screen.getByText("Hidden by candidate")).toBeTruthy());
+    expect(document.title).toContain("Pay Passport Record");
+    await assertNoAxeViolations(shareView.container);
+    shareView.unmount();
+
+    // CandidateWorkspace with EcosystemDirectory
+    const candView = renderWithQuery(
+      <WorkspaceShell token="tok" user={candidate} signOut={vi.fn()}>
+        <CandidateWorkspace token="tok" user={candidate} />
+      </WorkspaceShell>,
+    );
+    await waitFor(() => expect(screen.getByText("Acme Corp")).toBeTruthy());
+    expect(screen.getByText(/fake recruiter/i)).toBeTruthy();
+    await assertNoAxeViolations(candView.container);
+    candView.unmount();
+
+    // VerifierWorkspace lookup + EcosystemDirectory + Escape key closing mobile nav drawer
+    const verView = renderWithQuery(
+      <WorkspaceShell token="tok" user={verifier} signOut={vi.fn()}>
+        <VerifierWorkspace token="tok" />
+      </WorkspaceShell>,
+    );
+    await waitFor(() => expect(screen.getByText("Acme Corp")).toBeTruthy());
+    await user.type(screen.getByLabelText("Company, recruiter, email, or phone"), "safe@acme.com");
+    await user.click(screen.getByRole("button", { name: "Check restricted records" }));
+    await waitFor(() => expect(screen.getByText(/no confirmed restricted record/i)).toBeTruthy());
+
+    // Keyboard Escape closes mobile drawer and returns focus to toggle button
+    const menuToggle = screen.getByRole("button", { name: "Menu" });
+    await user.click(menuToggle);
+    expect(menuToggle.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{Escape}");
+    expect(menuToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(menuToggle);
+
+    await assertNoAxeViolations(verView.container);
+    verView.unmount();
+  });
+
+  it("supports emergency compromise key rotation toggle in IssuerDashboard", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/issuer/company")) {
+        return new Response(
+          JSON.stringify({
+            company: {
+              id: "co-1",
+              name: "Acme Corp",
+              domain: "acme.com",
+              domain_verified: true,
+              key_revoked: false,
+              key_version: 1,
+              dns_txt_host: "_offersecure.acme.com",
+              dns_txt_record: "offersecure-verify=tok",
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/issuer/company/rotate-key")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { revoke_previous?: boolean };
+        return new Response(
+          JSON.stringify({ id: "co-1", key_version: 2, revoke_previous: Boolean(body.revoke_previous) }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const hr: User = { id: "u2", email: "hr@acme.test", role: "HR_ADMIN" };
+    renderWithQuery(
+      <WorkspaceShell token="tok" user={hr} signOut={vi.fn()}>
+        <IssuerDashboard token="tok" />
+      </WorkspaceShell>,
+    );
+
+    await waitFor(() => expect(screen.getByText("Acme Corp")).toBeTruthy());
+    const checkbox = screen.getByLabelText(/revoke prior signing keys/i) as HTMLInputElement;
+    await user.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Rotate signing key" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/emergency rotation complete/i)).toBeTruthy(),
+    );
+    const rotateCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/issuer/company/rotate-key"));
+    expect(JSON.parse(String(rotateCall?.[1]?.body))).toEqual({ revoke_previous: true });
   });
 });

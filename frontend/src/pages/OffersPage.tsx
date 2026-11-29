@@ -93,8 +93,8 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
       </div>
 
       <section className="panel">
-        <div className="section-head-row" style={{ marginBottom: "0.75rem" }}>
-          <h2 style={{ marginBottom: 0 }}>Stored offers</h2>
+        <div className="section-head-row section-head-row--spaced">
+          <h2>Stored offers</h2>
           <Link className="button-primary" to="/">
             Check another offer
           </Link>
@@ -162,7 +162,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
 
         {pageItems.map((offer) => (
           <article className="offer-row" key={offer.id}>
-            <div style={{ flex: 1 }}>
+            <div className="offer-row-main">
               <div className="row-actions">
                 <TrustBadge value={offer.trust_level} />
                 <strong>{offer.filename || "Uploaded offer"}</strong>
