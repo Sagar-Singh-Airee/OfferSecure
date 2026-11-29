@@ -1,6 +1,56 @@
-import { useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useState } from "react";
 import type { Trust } from "../api";
 import { copy } from "../copy";
+
+export class ErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error): { hasError: boolean; message: string } {
+    return { hasError: true, message: error.message || "Unexpected application error." };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error("OfferSecure render boundary caught error:", error, info.componentStack);
+  }
+
+  render(): ReactNode {
+    if (this.state.hasError) {
+      return (
+        <main className="error-boundary" role="alert">
+          <p className="eyebrow">Recovery</p>
+          <h1>Something went wrong</h1>
+          <p className="muted">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: "" });
+              window.location.assign("/");
+            }}
+          >
+            Return to workspace
+          </button>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export function LoadingSkeleton({ count = 3, label = "Loading…" }: { count?: number; label?: string }): JSX.Element {
+  return (
+    <div className="skeleton-stack" role="status" aria-label={label}>
+      {Array.from({ length: count }, (_, idx) => (
+        <div className="skeleton-card" key={idx} aria-hidden="true" />
+      ))}
+    </div>
+  );
+}
 
 export function Alert({
   message,

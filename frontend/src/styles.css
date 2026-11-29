@@ -712,6 +712,87 @@ small {
   border-radius: var(--radius-sm);
 }
 
+/* Signal breakdown cards */
+.signal-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.signal-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  font-size: 0.88rem;
+}
+
+.signal-item--hard_red_flag {
+  border-color: #fca5a5;
+  background: var(--bad-bg);
+}
+
+.signal-item--risk {
+  border-color: #fcd34d;
+  background: var(--warn-bg);
+}
+
+.signal-item--positive {
+  border-color: #86efac;
+  background: var(--ok-bg);
+}
+
+.signal-item strong {
+  text-transform: capitalize;
+  font-size: 0.84rem;
+}
+
+.signal-evidence {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+/* Loading skeletons */
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skeleton-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-top: 1rem;
+}
+
+.skeleton-card {
+  height: 4.5rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--surface-alt) 25%, #eceae2 50%, var(--surface-alt) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s infinite linear;
+}
+
+/* Error boundary */
+.error-boundary {
+  max-width: 36rem;
+  margin: 4rem auto;
+  padding: 2rem;
+  background: var(--card);
+  border: 1px solid #fca5a5;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
 :focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
@@ -769,5 +850,6 @@ small {
   *::after {
     scroll-behavior: auto !important;
     transition: none !important;
+    animation: none !important;
   }
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Cookie, Depends, File, Query, Response, UploadFile
 from sqlalchemy import select
@@ -14,7 +15,7 @@ from app.adapters.firebase import verify_firebase_id_token
 from app.adapters.ocr import DemoOcr
 from app.core.config import Settings, get_settings
 from app.core.database import get_session
-from app.models.entities import Consent, Offer, Role, User
+from app.models.entities import Consent, Offer, RefreshSession, Role, User
 from app.models.schemas import (
     AuditVerification,
     FirebaseExchangeRequest,
@@ -134,6 +135,50 @@ def me_endpoint(user: User = Depends(current_user)) -> dict[str, str]:
     return {"id": user.id, "email": user.email, "role": user.role.value}
 
 
+@router.get("/me/sessions")
+def list_sessions_endpoint(
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, object]]]:
+    """List the current user's refresh sessions without exposing token digests."""
+    rows = session.scalars(
+        select(RefreshSession)
+        .where(RefreshSession.user_id == user.id)
+        .order_by(RefreshSession.created_at.desc())
+    ).all()
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "created_at": row.created_at,
+                "expires_at": row.expires_at,
+                "revoked_at": row.revoked_at,
+                "active": row.revoked_at is None,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.delete("/me/sessions/{session_id}", status_code=204)
+def revoke_session_endpoint(
+    session_id: str,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> Response:
+    """Revoke one refresh session owned by the current user."""
+    row = session.scalar(
+        select(RefreshSession).where(RefreshSession.id == session_id, RefreshSession.user_id == user.id)
+    )
+    if not row:
+        from app.core.errors import NotFound  # noqa: PLC0415
+
+        raise NotFound()
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(UTC)
+    return Response(status_code=204)
+
+
 @router.post("/offers", status_code=201)
 async def upload_offer_endpoint(
     file: UploadFile = File(...),
@@ -216,11 +261,11 @@ def offer_signals_endpoint(
 ) -> dict[str, object]:
     """Return the full per-signal breakdown so the UI can render each check's name, severity, and evidence."""
     offer = owned_offer(session, offer_id, user)
-    if not offer.assessment_json:
+    stored = json.loads(offer.assessment_json or "{}")
+    if offer.trust_level is None or "signals" not in stored:
         from app.core.errors import DomainError  # noqa: PLC0415
 
         raise DomainError(409, "Assessment not ready", "Run /verify first to generate a risk assessment.")
-    stored = json.loads(offer.assessment_json)
     return {
         "risk_score": offer.risk_score,
         "trust_level": offer.trust_level.value if offer.trust_level else None,

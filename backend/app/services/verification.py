@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 
 from sqlalchemy import or_, select
@@ -33,7 +34,6 @@ _FREE_EMAILS = frozenset(
 _KNOWN_DOMAINS = frozenset({"acme.com", "globex.com", "megabank.com", "acme.test"})
 
 # Scam-language patterns indicating upfront payment demands.
-import re  # noqa: E402
 _PAYMENT_PATTERNS = re.compile(
     r"\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge"
     r"|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b",

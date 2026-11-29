@@ -19,11 +19,11 @@ class RegisterRequest(StrictModel):
     password: str = Field(min_length=12, max_length=128)
     role: Role = Field(default=Role.CANDIDATE, strict=False)
 
-    @field_validator("email")
+    @field_validator("email", mode="before")
     @classmethod
     def normalise_email(cls, value: str) -> str:
         """Store emails lowercase to prevent duplicate accounts via case variation."""
-        return value.strip().lower()
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class LoginRequest(StrictModel):

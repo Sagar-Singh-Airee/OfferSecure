@@ -20,10 +20,20 @@ import {
   type Offer,
   type OfferDetail,
   type Share,
+  type Signal,
+  type SignalsResponse,
   type User,
 } from "./api";
 import { EmptyVaultIllustration, VaultHeroIllustration } from "./components/Illustrations";
-import { Alert, CopyButton, Page, RiskMeter, TrustBadge } from "./components/Ui";
+import {
+  Alert,
+  CopyButton,
+  ErrorBoundary,
+  LoadingSkeleton,
+  Page,
+  RiskMeter,
+  TrustBadge,
+} from "./components/Ui";
 import { copy } from "./copy";
 import { firebaseEnabled, firebasePasswordIdToken } from "./firebase";
 import "./styles.css";
@@ -226,10 +236,34 @@ function DocumentPicker({
   );
 }
 
+function signalLabel(name: string): string {
+  const labels: Record<string, string> = {
+    domain: "Sender domain",
+    duplicate: "Cross-account duplicate check",
+    payment_request: "Upfront payment language",
+    issuer_signature: "Ed25519 issuer signature",
+  };
+  return labels[name] ?? name.replace(/_/g, " ");
+}
+
+function signalLevelBadge(level: Signal["level"]): { cls: string; text: string } {
+  switch (level) {
+    case "HARD_RED_FLAG":
+      return { cls: "badge badge--red", text: "Critical flag" };
+    case "RISK":
+      return { cls: "badge badge--yellow", text: "Risk signal" };
+    case "POSITIVE":
+      return { cls: "badge badge--green", text: "Verified" };
+    default:
+      return { cls: "badge badge--neutral", text: "Clear" };
+  }
+}
+
 function CheckOffer({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [signals, setSignals] = useState<Signal[]>([]);
   const [offerId, setOfferId] = useState("");
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
@@ -249,6 +283,7 @@ function CheckOffer({ token }: { token: string }): JSX.Element {
     setBusy(true);
     setFailure("");
     setAiText("");
+    setSignals([]);
     setNotice("Uploading and validating document bytes…");
     try {
       const form = new FormData();
@@ -258,8 +293,12 @@ function CheckOffer({ token }: { token: string }): JSX.Element {
       const result = await api<Assessment>(`/offers/${created.id}/verify`, token, {
         method: "POST",
       });
+      const breakdown = await api<SignalsResponse>(`/offers/${created.id}/signals`, token).catch(
+        () => null,
+      );
       setOfferId(created.id);
       setAssessment(result);
+      setSignals(breakdown?.signals ?? []);
       setNotice("Assessment complete. Inspect the signal breakdown alongside.");
       await cache.invalidateQueries({ queryKey: ["offers"] });
     } catch (requestError) {
@@ -295,11 +334,15 @@ function CheckOffer({ token }: { token: string }): JSX.Element {
   function reset(): void {
     setFile(null);
     setAssessment(null);
+    setSignals([]);
     setOfferId("");
     setNotice("");
     setFailure("");
     setAiText("");
   }
+
+  const duplicateSignal = signals.find((s) => s.name === "duplicate");
+  const isDuplicate = duplicateSignal && (duplicateSignal.evidence === "exact" || duplicateSignal.evidence === "near");
 
   return (
     <Page title={copy.upload.title} subtitle={copy.upload.subtitle} eyebrow="R1 · Offer Integrity">
@@ -331,7 +374,39 @@ function CheckOffer({ token }: { token: string }): JSX.Element {
                 <strong>{assessment.risk_score}</strong> / 100 risk score
               </p>
               <RiskMeter score={assessment.risk_score} trust={assessment.trust_level} />
-              <h3>Observed signals</h3>
+              {isDuplicate && (
+                <Alert
+                  variant="error"
+                  message={
+                    duplicateSignal.evidence === "exact"
+                      ? "Exact duplicate detected across accounts — this offer text has been submitted before."
+                      : "Near-duplicate offer detected across accounts — review carefully for recycled templates."
+                  }
+                />
+              )}
+              {signals.length > 0 && (
+                <>
+                  <h3>Signal breakdown</h3>
+                  <ul className="signal-list">
+                    {signals.map((sig) => {
+                      const badge = signalLevelBadge(sig.level);
+                      return (
+                        <li
+                          key={sig.name}
+                          className={`signal-item signal-item--${sig.level.toLowerCase()}`}
+                        >
+                          <div>
+                            <strong>{signalLabel(sig.name)}</strong>
+                            <div className="signal-evidence">Evidence: {sig.evidence}</div>
+                          </div>
+                          <span className={badge.cls}>{badge.text}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+              <h3>Observed findings</h3>
               <ul className="reason-list">
                 {assessment.reasons.map((reason) => (
                   <li key={reason}>{reason}</li>
@@ -410,7 +485,7 @@ function Offers({ token }: { token: string }): JSX.Element {
     >
       <section className="panel">
         <h2>Stored offers</h2>
-        {data.isPending && <p role="status">Loading your encrypted vault…</p>}
+        {data.isPending && <LoadingSkeleton count={3} label="Loading your encrypted vault…" />}
         {data.error && <Alert variant="error" message={data.error.message} />}
         {detailError && <Alert variant="error" message={detailError} />}
         {data.data?.items.length === 0 && (
@@ -1614,13 +1689,15 @@ function RootApp(): JSX.Element {
 
 const client = new QueryClient();
 createRoot(document.getElementById("root")!).render(
-  <QueryClientProvider client={client}>
-    <BrowserRouter>
-      <Routes>
-        <Route path="/verify/:publicId" element={<PublicVerify />} />
-        <Route path="/share/:token" element={<PublicShare />} />
-        <Route path="*" element={<RootApp />} />
-      </Routes>
-    </BrowserRouter>
-  </QueryClientProvider>,
+  <ErrorBoundary>
+    <QueryClientProvider client={client}>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/verify/:publicId" element={<PublicVerify />} />
+          <Route path="/share/:token" element={<PublicShare />} />
+          <Route path="*" element={<RootApp />} />
+        </Routes>
+      </BrowserRouter>
+    </QueryClientProvider>
+  </ErrorBoundary>,
 );
