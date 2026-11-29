@@ -1,0 +1,22 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      ENV: demo
+      DATABASE_URL: sqlite:////data/offersecure.db
+      JWT_SECRET: demo-only-secret-change-me-before-production
+      MASTER_KEY: ZGVtby1vbmx5LTMyLWJ5dGUtbWFzdGVyLWtleS0xMjM=
+    ports: ["8000:8000"]
+    volumes: ["offersecure-data:/data"]
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:8000
+    ports: ["5173:8080"]
+    depends_on: [api]
+volumes:
+  offersecure-data:

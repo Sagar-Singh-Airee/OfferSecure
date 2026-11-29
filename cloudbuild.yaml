@@ -1,0 +1,13 @@
+substitutions:
+  _REGION: us-central1
+  _API_SERVICE: offersecure-api
+  _WEB_SERVICE: offersecure-web
+  _API_URL: https://api.example.invalid
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/offersecure/api:$COMMIT_SHA", "."]
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "frontend/Dockerfile", "--build-arg", "VITE_API_BASE_URL=${_API_URL}", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/offersecure/web:$COMMIT_SHA", "."]
+images:
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/offersecure/api:$COMMIT_SHA"
+  - "${_REGION}-docker.pkg.dev/$PROJECT_ID/offersecure/web:$COMMIT_SHA"
