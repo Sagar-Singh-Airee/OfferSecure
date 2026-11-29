@@ -46,3 +46,6 @@ ignore = ["S101", "B008", "E501"]
 python_version = "3.12"
 strict = true
 files = ["backend/app"]
+
+[tool.vercel]
+entrypoint = "backend.app.main:app"
