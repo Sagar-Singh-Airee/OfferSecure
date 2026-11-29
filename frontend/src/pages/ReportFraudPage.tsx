@@ -2,7 +2,11 @@ import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Offer, type UserReport } from "../api";
 import { Alert, LoadingSkeleton, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 
+/**
+ * Evidence-backed fraud reporting form and appeal submission workspace.
+ */
 export function ReportFraudPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const offers = useQuery({
@@ -19,9 +23,8 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
   const [description, setDescription] = useState("");
   const [evidence, setEvidence] = useState("");
   const [appealDrafts, setAppealDrafts] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busyKey, notice, failure, setNotice, setFailure, run } = useAsyncAction();
+  const busy = busyKey !== null;
 
   async function submitAppeal(reportId: string): Promise<void> {
     const rationale = (appealDrafts[reportId] ?? "").trim();
@@ -29,59 +32,51 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
       setFailure("Appeal rationale must be at least 10 characters.");
       return;
     }
-    setBusy(true);
-    setFailure("");
-    setNotice("");
-    try {
-      const updated = await api<{ id: string; status: string }>(
-        `/reports/${reportId}/appeal`,
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rationale }),
-        },
-      );
-      setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
-      await cache.invalidateQueries({ queryKey: ["my-reports"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not submit appeal.");
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      `appeal:${reportId}`,
+      async () => {
+        const updated = await api<{ id: string; status: string }>(
+          `/reports/${reportId}/appeal`,
+          token,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rationale }),
+          },
+        );
+        setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
+        await cache.invalidateQueries({ queryKey: ["my-reports"] });
+      },
+      { fallback: "Could not submit appeal." },
+    );
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setFailure("");
-    setNotice("");
-    setBusy(true);
-    try {
-      const result = await api<{ id: string; status: string }>("/reports", token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          category,
-          identifier,
-          offer_id: offerId || null,
-          description,
-          evidence,
-        }),
-      });
-      setNotice(
-        `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
-      );
-      setDescription("");
-      setEvidence("");
-      setOfferId("");
-      await cache.invalidateQueries({ queryKey: ["my-reports"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Could not file the report.",
-      );
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      "report",
+      async () => {
+        const result = await api<{ id: string; status: string }>("/reports", token, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category,
+            identifier,
+            offer_id: offerId || null,
+            description,
+            evidence,
+          }),
+        });
+        setNotice(
+          `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
+        );
+        setDescription("");
+        setEvidence("");
+        setOfferId("");
+        await cache.invalidateQueries({ queryKey: ["my-reports"] });
+      },
+      { fallback: "Could not file the report." },
+    );
   }
 
   return (

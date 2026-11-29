@@ -5,7 +5,8 @@ import { api, type Assessment, type Signal, type SignalsResponse } from "../api"
 import { EmptyVaultIllustration } from "../components/Illustrations";
 import { Alert, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
 import { copy } from "../copy";
-import { signalLabel } from "../utils/format";
+import { useAsyncAction } from "../hooks/useAsyncAction";
+import { signalLabel, toErrorMessage } from "../utils/format";
 
 function DocumentPicker({
   file,
@@ -47,17 +48,19 @@ function DocumentPicker({
   );
 }
 
+/**
+ * Primary offer upload and deterministic verification page with signal breakdown and optional AI summary.
+ */
 export function CheckOfferPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [assessment, setAssessment] = useState<Assessment | null>(null);
   const [signals, setSignals] = useState<Signal[]>([]);
   const [offerId, setOfferId] = useState("");
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
   const [aiText, setAiText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [aiBusy, setAiBusy] = useState(false);
+  const { busyKey, notice, failure, setNotice, setFailure, clearMessages, run } = useAsyncAction();
+  const busy = busyKey === "assess";
+  const aiBusy = busyKey === "ai";
 
   async function assess(): Promise<void> {
     if (!file) {
@@ -68,55 +71,51 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       setFailure("This file exceeds the 5 MB upload limit.");
       return;
     }
-    setBusy(true);
-    setFailure("");
     setAiText("");
     setSignals([]);
-    setNotice("Uploading and validating document bytes…");
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const created = await api<{ id: string }>("/offers", token, { method: "POST", body: form });
-      setNotice("Evaluating deterministic risk signals…");
-      const result = await api<Assessment>(`/offers/${created.id}/verify`, token, {
-        method: "POST",
-      });
-      const breakdown = await api<SignalsResponse>(`/offers/${created.id}/signals`, token).catch(
-        () => null,
-      );
-      setOfferId(created.id);
-      setAssessment(result);
-      setSignals(breakdown?.signals ?? []);
-      setNotice("Assessment complete. Inspect the signal breakdown alongside.");
-      await cache.invalidateQueries({ queryKey: ["offers"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Unable to assess this offer.",
-      );
-      setNotice("");
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      "assess",
+      async () => {
+        setNotice("Uploading and validating document bytes…");
+        const form = new FormData();
+        form.append("file", file);
+        const created = await api<{ id: string }>("/offers", token, { method: "POST", body: form });
+        setNotice("Evaluating deterministic risk signals…");
+        const result = await api<Assessment>(`/offers/${created.id}/verify`, token, {
+          method: "POST",
+        });
+        const breakdown = await api<SignalsResponse>(`/offers/${created.id}/signals`, token).catch(
+          () => null,
+        );
+        setOfferId(created.id);
+        setAssessment(result);
+        setSignals(breakdown?.signals ?? []);
+        setNotice("Assessment complete. Inspect the signal breakdown alongside.");
+        await cache.invalidateQueries({ queryKey: ["offers"] });
+      },
+      { fallback: "Unable to assess this offer." },
+    );
   }
 
   async function aiExplain(): Promise<void> {
     if (!offerId) return;
-    setAiBusy(true);
     setAiText("Drafting plain-language guidance from redacted signals…");
-    try {
-      const result = await api<{ summary: string; provider: string; disclaimer: string }>(
-        `/offers/${offerId}/ai-explanation`,
-        token,
-        { method: "POST" },
-      );
-      setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
-    } catch (requestError) {
-      setAiText(
-        requestError instanceof Error ? requestError.message : "AI explanation is unavailable.",
-      );
-    } finally {
-      setAiBusy(false);
-    }
+    await run(
+      "ai",
+      async () => {
+        try {
+          const result = await api<{ summary: string; provider: string; disclaimer: string }>(
+            `/offers/${offerId}/ai-explanation`,
+            token,
+            { method: "POST" },
+          );
+          setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
+        } catch (err) {
+          setAiText(toErrorMessage(err, "AI explanation is unavailable."));
+        }
+      },
+      { fallback: "AI explanation is unavailable.", keepNotice: true },
+    );
   }
 
   function reset(): void {
@@ -124,8 +123,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
     setAssessment(null);
     setSignals([]);
     setOfferId("");
-    setNotice("");
-    setFailure("");
+    clearMessages();
     setAiText("");
   }
 

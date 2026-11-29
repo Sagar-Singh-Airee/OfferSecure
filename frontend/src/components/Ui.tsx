@@ -171,6 +171,7 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
+      // Clipboard API can reject when browser permission is denied or inside restricted frames
       setCopied(false);
     }
   }

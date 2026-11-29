@@ -86,6 +86,92 @@ function rotateRefreshSession(
   };
 }
 
+interface FirebaseTokenClaims {
+  sub?: string;
+  email?: string;
+  email_verified?: string | boolean;
+  aud?: string;
+  iss?: string;
+  exp?: string | number;
+}
+
+function recordFailedLoginAttempt(user: User, now: Date, appStore: AppStore): void {
+  user.failed_logins += 1;
+  if (user.failed_logins >= 5) {
+    const mins = Math.min(30, 2 ** (user.failed_logins - 5));
+    user.locked_until = new Date(now.getTime() + mins * 60_000);
+    appStore.appendAudit(user.id, "auth.locked", {
+      user_id_hash: user.id,
+      failed_logins: String(user.failed_logins),
+      lock_minutes: String(mins),
+    });
+  }
+  appStore.saveUser(user);
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+  projectId: string,
+): Promise<{ sub: string; email: string }> {
+  const resp = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+    { signal: AbortSignal.timeout(8000) },
+  );
+  if (!resp.ok) {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
+  }
+
+  const claims = (await resp.json()) as FirebaseTokenClaims;
+  const expSeconds = claims.exp !== undefined ? Number(claims.exp) : null;
+  const emailVerified = claims.email_verified === true || claims.email_verified === "true";
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const issuerValid =
+    claims.iss === expectedIssuer ||
+    claims.iss === "https://accounts.google.com" ||
+    claims.iss === "accounts.google.com";
+  const expired = expSeconds !== null && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now();
+
+  if (!claims.sub || !claims.email || !emailVerified || !issuerValid || claims.aud !== projectId || expired) {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
+  }
+
+  return { sub: claims.sub, email: claims.email.trim().toLowerCase() };
+}
+
+async function findOrCreateFirebaseUser(
+  sub: string,
+  email: string,
+  appStore: AppStore,
+): Promise<User> {
+  let user = appStore.findUserByFirebaseUid(sub);
+  if (!user) {
+    user = appStore.findUserByEmail(email);
+    if (user && user.firebase_uid && user.firebase_uid !== sub) {
+      throw new DomainError(409, "Account conflict", "This email is already linked to another sign-in method.");
+    }
+  }
+  if (!user) {
+    user = {
+      id: crypto.randomUUID(),
+      email,
+      firebase_uid: sub,
+      password_hash: await hashPassword(randomToken(24)),
+      role: "CANDIDATE",
+      company_id: null,
+      failed_logins: 0,
+      locked_until: null,
+      created_at: new Date(),
+    };
+    appStore.addUser(user);
+    appStore.appendAudit(user.id, "account.firebase_registered", { user_id_hash: user.id });
+    return user;
+  }
+  if (!user.firebase_uid) {
+    appStore.linkFirebaseUid(user, sub);
+  }
+  return user;
+}
+
 /**
  * Registers authentication, session lifecycle, registration, and health endpoints.
  */
@@ -145,17 +231,7 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
 
       if (!user || locked || !passwordOk) {
         if (user) {
-          user.failed_logins += 1;
-          if (user.failed_logins >= 5) {
-            const mins = Math.min(30, 2 ** (user.failed_logins - 5));
-            user.locked_until = new Date(now.getTime() + mins * 60_000);
-            appStore.appendAudit(user.id, "auth.locked", {
-              user_id_hash: user.id,
-              failed_logins: String(user.failed_logins),
-              lock_minutes: String(mins),
-            });
-          }
-          appStore.saveUser(user);
+          recordFailedLoginAttempt(user, now, appStore);
         }
         throw new DomainError(401, "Authentication failed", "Invalid email or password.");
       }
@@ -178,63 +254,8 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
         throw new DomainError(503, "Firebase disabled", "Firebase authentication is not enabled on this server.");
       }
       const { id_token: idToken } = parseWithSchema(firebaseExchangeSchema, req.body ?? {});
-      const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!resp.ok) {
-        throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
-      }
-      const claims = (await resp.json()) as {
-        sub?: string;
-        email?: string;
-        email_verified?: string | boolean;
-        aud?: string;
-        iss?: string;
-        exp?: string | number;
-      };
-      const expSeconds = claims.exp !== undefined ? Number(claims.exp) : null;
-      const emailVerified = claims.email_verified === true || claims.email_verified === "true";
-      const expectedIssuer = `https://securetoken.google.com/${settings.firebaseProjectId}`;
-      const issuerValid =
-        Boolean(claims.iss) &&
-        (claims.iss === expectedIssuer ||
-          claims.iss === "https://accounts.google.com" ||
-          claims.iss === "accounts.google.com");
-      if (
-        !claims.sub ||
-        !claims.email ||
-        !emailVerified ||
-        !issuerValid ||
-        claims.aud !== settings.firebaseProjectId ||
-        (expSeconds !== null && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now())
-      ) {
-        throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
-      }
-      const email = claims.email.trim().toLowerCase();
-      let user = appStore.findUserByFirebaseUid(claims.sub);
-      if (!user) {
-        user = appStore.findUserByEmail(email);
-        if (user && user.firebase_uid && user.firebase_uid !== claims.sub) {
-          throw new DomainError(409, "Account conflict", "This email is already linked to another sign-in method.");
-        }
-      }
-      if (!user) {
-        user = {
-          id: crypto.randomUUID(),
-          email,
-          firebase_uid: claims.sub,
-          password_hash: await hashPassword(randomToken(24)),
-          role: "CANDIDATE",
-          company_id: null,
-          failed_logins: 0,
-          locked_until: null,
-          created_at: new Date(),
-        };
-        appStore.addUser(user);
-        appStore.appendAudit(user.id, "account.firebase_registered", { user_id_hash: user.id });
-      } else if (!user.firebase_uid) {
-        appStore.linkFirebaseUid(user, claims.sub);
-      }
+      const { sub, email } = await verifyFirebaseIdToken(idToken, settings.firebaseProjectId);
+      const user = await findOrCreateFirebaseUser(sub, email, appStore);
       appStore.appendAudit(user.id, "auth.firebase_login", { user_id_hash: user.id });
       const { accessToken, refreshToken } = createSession(user, settings, appStore);
       setRefreshCookie(req, res, refreshToken, settings);

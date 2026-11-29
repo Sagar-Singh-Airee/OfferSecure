@@ -19,6 +19,7 @@ export async function verifyPassword(passwordHash: string, password: string): Pr
   try {
     return await bcrypt.compare(password, passwordHash);
   } catch {
+    // Reject malformed bcrypt hashes cleanly instead of throwing during auth checks
     return false;
   }
 }
@@ -177,6 +178,7 @@ export function verifyEd25519(publicKeyDer: Buffer, payload: Buffer, signature: 
     const keyObj = crypto.createPublicKey({ key: publicKeyDer, format: "der", type: "spki" });
     return crypto.verify(null, payload, keyObj, signature);
   } catch {
+    // Malformed DER keys or signature buffers must fail closed as unverified
     return false;
   }
 }

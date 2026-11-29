@@ -54,7 +54,8 @@ export async function runOptionalOcr(
       return { text: "", status: "FAILED", provider: "cloud-ocr" };
     }
     return { text, status: "COMPLETED", provider: "cloud-ocr" };
-  } catch {
+  } catch (err) {
+    console.warn("Optional cloud OCR invocation failed; continuing without OCR:", err);
     return { text: "", status: "FAILED", provider: "cloud-ocr" };
   }
 }

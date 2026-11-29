@@ -155,87 +155,100 @@ export class AppStore {
     }
   }
 
+  private collectByIds<T>(index: Map<string, Set<string>>, key: string, table: Map<string, T>): T[] {
+    const ids = index.get(key);
+    if (!ids) return [];
+    const results: T[] = [];
+    for (const id of ids) {
+      const row = table.get(id);
+      if (row) results.push(row);
+    }
+    return results;
+  }
+
+  private collectSortedByDate<T extends { created_at: Date }>(
+    index: Map<string, Set<string>>,
+    key: string,
+    table: Map<string, T>,
+  ): T[] {
+    return this.collectByIds(index, key, table).sort(
+      (a, b) => b.created_at.getTime() - a.created_at.getTime(),
+    );
+  }
+
+  /** Registers a newly created user and logs a WAL record. */
   addUser(user: User): void {
     this.indexUser(user);
     this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
+  /** Persists mutations to an existing user and updates secondary indexes. */
   saveUser(user: User): void {
     this.indexUser(user);
     this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
+  /** Associates a Firebase authentication UID with an existing user account. */
   linkFirebaseUid(user: User, uid: string): void {
     user.firebase_uid = uid;
     this.usersByFirebaseUid.set(uid, user);
     this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
+  /** Stores a newly minted refresh session and appends a WAL entry. */
   addRefreshSession(session: RefreshSession): void {
     this.indexSession(session);
     this.appendWal({ op: "session", data: serializeSession(session) });
   }
 
+  /** Updates an existing refresh session (for example marking it revoked). */
   saveSession(session: RefreshSession): void {
     this.indexSession(session);
     this.appendWal({ op: "session", data: serializeSession(session) });
   }
 
+  /** Lists all refresh sessions for a user in reverse chronological order. */
   listRefreshSessionsForUser(userId: string): RefreshSession[] {
-    const ids = this.refreshByUserId.get(userId);
-    if (!ids) return [];
-    const list: RefreshSession[] = [];
-    for (const id of ids) {
-      const row = this.refreshSessions.get(id);
-      if (row) list.push(row);
-    }
-    return list.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    return this.collectSortedByDate(this.refreshByUserId, userId, this.refreshSessions);
   }
 
+  /** Registers a company and invalidates the public directory cache. */
   addCompany(company: Company): void {
     this.indexCompany(company);
     this.verifiedCompaniesCache = null;
     this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
+  /** Saves mutations to a company and invalidates the public directory cache. */
   saveCompany(company: Company): void {
     this.indexCompany(company);
     this.verifiedCompaniesCache = null;
     this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
+  /** Persists a newly uploaded or issued offer and indexes its LSH bands. */
   addOffer(offer: Offer): void {
     this.indexOffer(offer);
     this.appendWal({ op: "offer", data: serializeOffer(offer) });
   }
 
+  /** Saves updates to an offer record and refreshes indexes. */
   saveOffer(offer: Offer): void {
     this.indexOffer(offer);
     this.appendWal({ op: "offer", data: serializeOffer(offer) });
   }
 
+  /** Returns all offers owned by a user ordered newest-first. */
   listOffersForOwner(ownerId: string): Offer[] {
-    const ids = this.offersByOwner.get(ownerId);
-    if (!ids) return [];
-    const list: Offer[] = [];
-    for (const id of ids) {
-      const row = this.offers.get(id);
-      if (row) list.push(row);
-    }
-    return list.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    return this.collectSortedByDate(this.offersByOwner, ownerId, this.offers);
   }
 
+  /** Returns all signed offers issued by a given company ordered newest-first. */
   listOffersForCompany(companyId: string): Offer[] {
-    const ids = this.offersByCompany.get(companyId);
-    if (!ids) return [];
-    const list: Offer[] = [];
-    for (const id of ids) {
-      const row = this.offers.get(id);
-      if (row) list.push(row);
-    }
-    return list.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    return this.collectSortedByDate(this.offersByCompany, companyId, this.offers);
   }
 
+  /** Retrieves cross-account offers sharing at least one 16-bit SimHash LSH band. */
   findCrossAccountLshCandidates(ownerId: string, bands: string[]): Offer[] {
     const seen = new Set<string>();
     const results: Offer[] = [];
@@ -254,70 +267,50 @@ export class AppStore {
     return results;
   }
 
+  /** Stores a newly created Pay Passport consent link. */
   addConsent(consent: Consent): void {
     this.indexConsent(consent);
     this.appendWal({ op: "consent", data: serializeConsent(consent) });
   }
 
+  /** Persists mutations to a Pay Passport consent link (views or revocation). */
   saveConsent(consent: Consent): void {
     this.indexConsent(consent);
     this.appendWal({ op: "consent", data: serializeConsent(consent) });
   }
 
+  /** Returns all Pay Passport consent links owned by a user ordered newest-first. */
   listConsentsForOwner(ownerId: string): Consent[] {
-    const ids = this.consentsByOwner.get(ownerId);
-    if (!ids) return [];
-    const list: Consent[] = [];
-    for (const id of ids) {
-      const row = this.consents.get(id);
-      if (row) list.push(row);
-    }
-    return list.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    return this.collectSortedByDate(this.consentsByOwner, ownerId, this.consents);
   }
 
+  /** Stores a new fraud report and invalidates cached blacklist advisories. */
   addFraudReport(report: FraudReport): void {
     this.indexFraudReport(report);
     this.blacklistAdvisoriesCache = null;
     this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
+  /** Saves moderation transitions on a fraud report and invalidates cached advisories. */
   saveReport(report: FraudReport): void {
     this.indexFraudReport(report);
     this.blacklistAdvisoriesCache = null;
     this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
+  /** Lists fraud reports filed by a given reporter ordered newest-first. */
   listReportsForReporter(reporterId: string): FraudReport[] {
-    const ids = this.reportsByReporter.get(reporterId);
-    if (!ids) return [];
-    const list: FraudReport[] = [];
-    for (const id of ids) {
-      const row = this.fraudReports.get(id);
-      if (row) list.push(row);
-    }
-    return list.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    return this.collectSortedByDate(this.reportsByReporter, reporterId, this.fraudReports);
   }
 
+  /** Returns all fraud reports matching a hashed sender identifier in O(1) bucket time. */
   findReportsByIdentifierHash(identifierHash: string): FraudReport[] {
-    const ids = this.reportsByIdentifierHash.get(identifierHash);
-    if (!ids) return [];
-    const list: FraudReport[] = [];
-    for (const id of ids) {
-      const row = this.fraudReports.get(id);
-      if (row) list.push(row);
-    }
-    return list;
+    return this.collectByIds(this.reportsByIdentifierHash, identifierHash, this.fraudReports);
   }
 
+  /** Returns all fraud reports whose sender domain hash matches in O(1) bucket time. */
   findReportsByDomainHash(domainHash: string): FraudReport[] {
-    const ids = this.reportsByDomainHash.get(domainHash);
-    if (!ids) return [];
-    const list: FraudReport[] = [];
-    for (const id of ids) {
-      const row = this.fraudReports.get(id);
-      if (row) list.push(row);
-    }
-    return list;
+    return this.collectByIds(this.reportsByDomainHash, domainHash, this.fraudReports);
   }
 
   /**
@@ -621,19 +614,7 @@ export class AppStore {
     this.walCount = 0;
   }
 
-  /**
-   * Hydrates the store from disk snapshot and replays any trailing NDJSON WAL entries.
-   */
-  loadFromDisk(): boolean {
-    if (!this.dataFilePath || this.dataFilePath === ":memory:") {
-      return false;
-    }
-    const hasSnapshot = fs.existsSync(this.dataFilePath);
-    const hasWal = fs.existsSync(this.walFilePath);
-    if (!hasSnapshot && !hasWal) {
-      return false;
-    }
-
+  private clearAllIndexes(): void {
     this.users.clear();
     this.refreshSessions.clear();
     this.companies.clear();
@@ -659,68 +640,141 @@ export class AppStore {
     this.reportsByReporter.clear();
     this.reportsByIdentifierHash.clear();
     this.reportsByDomainHash.clear();
+  }
 
-    if (hasSnapshot) {
-      const raw = fs.readFileSync(this.dataFilePath, "utf8");
-      const parsed = JSON.parse(raw) as SerializedSnapshot;
-      for (const u of parsed.users) this.indexUser(hydrateUser(u));
-      for (const s of parsed.refreshSessions) this.indexSession(hydrateSession(s));
-      for (const c of parsed.companies) this.indexCompany(hydrateCompany(c));
-      for (const o of parsed.offers) this.indexOffer(hydrateOffer(o));
-      for (const c of parsed.consents) this.indexConsent(hydrateConsent(c));
-      for (const r of parsed.fraudReports) this.indexFraudReport(hydrateReport(r));
-      this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
-    }
+  private hydrateSnapshot(): void {
+    const raw = fs.readFileSync(this.dataFilePath, "utf8");
+    const parsed = JSON.parse(raw) as SerializedSnapshot;
+    for (const u of parsed.users) this.indexUser(hydrateUser(u));
+    for (const s of parsed.refreshSessions) this.indexSession(hydrateSession(s));
+    for (const c of parsed.companies) this.indexCompany(hydrateCompany(c));
+    for (const o of parsed.offers) this.indexOffer(hydrateOffer(o));
+    for (const c of parsed.consents) this.indexConsent(hydrateConsent(c));
+    for (const r of parsed.fraudReports) this.indexFraudReport(hydrateReport(r));
+    this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
+  }
 
-    if (hasWal) {
-      const walRaw = fs.readFileSync(this.walFilePath, "utf8");
-      let replayed = 0;
-      for (const line of walRaw.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let entry: WalEntry;
-        try {
-          entry = JSON.parse(trimmed) as WalEntry;
-        } catch {
-          console.warn("Skipping corrupted/partial WAL line during recovery.");
-          continue;
+  private replayWalEntry(entry: WalEntry): void {
+    switch (entry.op) {
+      case "user":
+        this.indexUser(hydrateUser(entry.data));
+        break;
+      case "session":
+        this.indexSession(hydrateSession(entry.data));
+        break;
+      case "company":
+        this.indexCompany(hydrateCompany(entry.data));
+        break;
+      case "offer":
+        this.indexOffer(hydrateOffer(entry.data));
+        break;
+      case "consent":
+        this.indexConsent(hydrateConsent(entry.data));
+        break;
+      case "report":
+        this.indexFraudReport(hydrateReport(entry.data));
+        break;
+      case "audit": {
+        const event = hydrateAudit(entry.data);
+        const idx = this.auditEvents.findIndex((existing) => existing.id === event.id);
+        if (idx >= 0) {
+          this.auditEvents[idx] = event;
+        } else {
+          this.auditEvents.push(event);
         }
-        replayed += 1;
-        switch (entry.op) {
-          case "user":
-            this.indexUser(hydrateUser(entry.data));
-            break;
-          case "session":
-            this.indexSession(hydrateSession(entry.data));
-            break;
-          case "company":
-            this.indexCompany(hydrateCompany(entry.data));
-            break;
-          case "offer":
-            this.indexOffer(hydrateOffer(entry.data));
-            break;
-          case "consent":
-            this.indexConsent(hydrateConsent(entry.data));
-            break;
-          case "report":
-            this.indexFraudReport(hydrateReport(entry.data));
-            break;
-          case "audit": {
-            const event = hydrateAudit(entry.data);
-            const idx = this.auditEvents.findIndex((existing) => existing.id === event.id);
-            if (idx >= 0) {
-              this.auditEvents[idx] = event;
-            } else {
-              this.auditEvents.push(event);
-            }
-            break;
-          }
-        }
+        break;
       }
-      this.walCount = replayed;
+    }
+  }
+
+  private replayWalFile(): void {
+    const walRaw = fs.readFileSync(this.walFilePath, "utf8");
+    let replayed = 0;
+    for (const line of walRaw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const entry = JSON.parse(trimmed) as WalEntry;
+        replayed += 1;
+        this.replayWalEntry(entry);
+      } catch {
+        console.warn("Skipping corrupted/partial WAL line during recovery.");
+      }
+    }
+    this.walCount = replayed;
+  }
+
+  /**
+   * Hydrates the store from disk snapshot and replays any trailing NDJSON WAL entries.
+   */
+  loadFromDisk(): boolean {
+    if (!this.dataFilePath || this.dataFilePath === ":memory:") {
+      return false;
+    }
+    const hasSnapshot = fs.existsSync(this.dataFilePath);
+    const hasWal = fs.existsSync(this.walFilePath);
+    if (!hasSnapshot && !hasWal) {
+      return false;
     }
 
+    this.clearAllIndexes();
+    if (hasSnapshot) {
+      this.hydrateSnapshot();
+    }
+    if (hasWal) {
+      this.replayWalFile();
+    }
     return true;
+  }
+
+  private ensureDemoCompany(settings: AppSettings): Company {
+    const existing = this.findCompanyByDomain("acme.com");
+    if (existing) return existing;
+
+    const { publicKey, privateKey } = generateEd25519KeyPair();
+    const company: Company = {
+      id: crypto.randomUUID(),
+      name: "Acme Corp",
+      domain: "acme.com",
+      public_key: publicKey,
+      encrypted_private_key: encryptEnvelope(privateKey, settings, Buffer.from("acme.com")),
+      key_revoked: false,
+      key_version: 1,
+      previous_public_keys: [],
+      domain_verified: settings.env === "demo",
+      dns_verification_token: randomToken(16),
+      created_at: new Date(),
+    };
+    this.addCompany(company);
+    return company;
+  }
+
+  private async ensureDemoUsers(companyId: string): Promise<void> {
+    const demoAccounts: Array<[string, Role, string | null]> = [
+      ["alice@example.test", "CANDIDATE", null],
+      ["hr@acme.test", "HR_ADMIN", companyId],
+      ["verifier@example.test", "VERIFIER", null],
+      ["moderator@example.test", "MODERATOR", null],
+      ["admin@example.test", "SYSTEM_ADMIN", null],
+    ];
+
+    const missingAccounts = demoAccounts.filter(([email]) => !this.findUserByEmail(email));
+    if (missingAccounts.length === 0) return;
+
+    const demoHash = await hashPassword("demo-password-change-me");
+    for (const [email, role, linkedCompanyId] of missingAccounts) {
+      this.addUser({
+        id: crypto.randomUUID(),
+        email,
+        firebase_uid: null,
+        password_hash: demoHash,
+        role,
+        company_id: linkedCompanyId,
+        failed_logins: 0,
+        locked_until: null,
+        created_at: new Date(),
+      });
+    }
   }
 
   /**
@@ -732,55 +786,12 @@ export class AppStore {
     this.seeded = true;
 
     this.loadFromDisk();
-
     if (settings.env === "production") {
       return;
     }
 
-    let company = this.findCompanyByDomain("acme.com");
-    if (!company) {
-      const { publicKey, privateKey } = generateEd25519KeyPair();
-      company = {
-        id: crypto.randomUUID(),
-        name: "Acme Corp",
-        domain: "acme.com",
-        public_key: publicKey,
-        encrypted_private_key: encryptEnvelope(privateKey, settings, Buffer.from("acme.com")),
-        key_revoked: false,
-        key_version: 1,
-        previous_public_keys: [],
-        domain_verified: settings.env === "demo",
-        dns_verification_token: randomToken(16),
-        created_at: new Date(),
-      };
-      this.addCompany(company);
-    }
-
-    const demoAccounts: Array<[string, Role, string | null]> = [
-      ["alice@example.test", "CANDIDATE", null],
-      ["hr@acme.test", "HR_ADMIN", company.id],
-      ["verifier@example.test", "VERIFIER", null],
-      ["moderator@example.test", "MODERATOR", null],
-      ["admin@example.test", "SYSTEM_ADMIN", null],
-    ];
-
-    const missingAccounts = demoAccounts.filter(([email]) => !this.findUserByEmail(email));
-    if (missingAccounts.length > 0) {
-      const demoHash = await hashPassword("demo-password-change-me");
-      for (const [email, role, companyId] of missingAccounts) {
-        this.addUser({
-          id: crypto.randomUUID(),
-          email,
-          firebase_uid: null,
-          password_hash: demoHash,
-          role,
-          company_id: companyId,
-          failed_logins: 0,
-          locked_until: null,
-          created_at: new Date(),
-        });
-      }
-    }
+    const company = this.ensureDemoCompany(settings);
+    await this.ensureDemoUsers(company.id);
   }
 }
 

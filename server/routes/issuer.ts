@@ -39,6 +39,16 @@ function toCompanyProfileDto(company: Company) {
   };
 }
 
+async function verifyLiveDnsTxt(host: string, expectedRecord: string): Promise<boolean> {
+  try {
+    const records = await dns.resolveTxt(host);
+    return records.some((chunks) => chunks.join("").includes(expectedRecord));
+  } catch {
+    // NXDOMAIN or missing TXT record yields false so the caller returns 409 with setup instructions
+    return false;
+  }
+}
+
 /**
  * Registers HR issuer company onboarding, DNS TXT verification, Ed25519 key lifecycle,
  * signed offer issuance, artifact downloads, and public /verify attestation routes.
@@ -110,6 +120,9 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
         company.dns_verification_token = randomToken(16);
       }
       const { simulate_demo: simulateDemo } = parseWithSchema(verifyDomainSchema, req.body ?? {});
+      const host = `_offersecure.${company.domain}`;
+      const expected = `offersecure-verify=${company.dns_verification_token}`;
+
       if (simulateDemo) {
         if (settings.env !== "demo") {
           throw new DomainError(
@@ -128,22 +141,13 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
           verified: true,
           mode: "simulated_demo",
           note: "Demo mode: DNS TXT verification was simulated. Production requires a live TXT record.",
-          dns_txt_host: `_offersecure.${company.domain}`,
-          dns_txt_record: `offersecure-verify=${company.dns_verification_token}`,
+          dns_txt_host: host,
+          dns_txt_record: expected,
         });
         return;
       }
 
-      const host = `_offersecure.${company.domain}`;
-      const expected = `offersecure-verify=${company.dns_verification_token}`;
-      let matched = false;
-      try {
-        const records = await dns.resolveTxt(host);
-        matched = records.some((chunks) => chunks.join("").includes(expected));
-      } catch {
-        matched = false;
-      }
-      if (!matched) {
+      if (!(await verifyLiveDnsTxt(host, expected))) {
         throw new DomainError(
           409,
           "DNS TXT record not found",

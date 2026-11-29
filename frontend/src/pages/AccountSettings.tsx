@@ -1,8 +1,12 @@
-import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SessionInfo, type User } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
+import { toErrorMessage } from "../utils/format";
 
+/**
+ * User profile and active refresh-session management page supporting targeted session revocation.
+ */
 export function AccountSettings({
   token,
   user,
@@ -13,9 +17,7 @@ export function AccountSettings({
   onSignOut: () => void;
 }): JSX.Element {
   const cache = useQueryClient();
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
 
   const sessions = useQuery({
     queryKey: ["my-sessions"],
@@ -23,18 +25,15 @@ export function AccountSettings({
   });
 
   async function revokeSession(sessionId: string): Promise<void> {
-    setBusyId(sessionId);
-    setNotice("");
-    setFailure("");
-    try {
-      await api<void>(`/me/sessions/${sessionId}`, token, { method: "DELETE" });
-      setNotice(`Session ${sessionId.slice(0, 8)} revoked.`);
-      await cache.invalidateQueries({ queryKey: ["my-sessions"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not revoke session.");
-    } finally {
-      setBusyId(null);
-    }
+    await run(
+      sessionId,
+      async () => {
+        await api<void>(`/me/sessions/${sessionId}`, token, { method: "DELETE" });
+        setNotice(`Session ${sessionId.slice(0, 8)} revoked.`);
+        await cache.invalidateQueries({ queryKey: ["my-sessions"] });
+      },
+      { fallback: "Could not revoke session." },
+    );
   }
 
   return (
@@ -79,7 +78,7 @@ export function AccountSettings({
           {sessions.isError && (
             <Alert
               variant="error"
-              message={sessions.error instanceof Error ? sessions.error.message : "Unable to load sessions."}
+              message={toErrorMessage(sessions.error, "Unable to load sessions.")}
             />
           )}
           {sessions.data && sessions.data.items.length === 0 && (
@@ -104,10 +103,10 @@ export function AccountSettings({
                       <button
                         className="secondary"
                         type="button"
-                        disabled={busyId === item.id}
+                        disabled={busyKey === item.id}
                         onClick={() => void revokeSession(item.id)}
                       >
-                        {busyId === item.id ? "Revoking…" : "Revoke"}
+                        {busyKey === item.id ? "Revoking…" : "Revoke"}
                       </button>
                     )}
                   </div>

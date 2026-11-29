@@ -55,6 +55,7 @@ export function safeParseJsonObject(raw: string | null | undefined): Record<stri
     }
     return { ...clean };
   } catch {
+    // Reject invalid JSON inputs gracefully with an empty metadata object
     return {};
   }
 }
@@ -187,6 +188,87 @@ function extractPdfOperators(streamText: string): string[] {
   return segments;
 }
 
+function resolvePdfStreamSlice(
+  content: Buffer,
+  streamKeywordIdx: number,
+  streamKeywordLen: number,
+  endStreamKeyword: Buffer,
+): { dataStart: number; dataEnd: number; nextCursor: number } | null {
+  let dataStart = streamKeywordIdx + streamKeywordLen;
+  if (content[dataStart] === 0x0d && content[dataStart + 1] === 0x0a) {
+    dataStart += 2;
+  } else if (content[dataStart] === 0x0a || content[dataStart] === 0x0d) {
+    dataStart += 1;
+  } else {
+    return null;
+  }
+
+  const endIdx = content.indexOf(endStreamKeyword, dataStart);
+  if (endIdx === -1) {
+    return null;
+  }
+
+  let dataEnd = endIdx;
+  if (dataEnd > dataStart && content[dataEnd - 1] === 0x0a) dataEnd -= 1;
+  if (dataEnd > dataStart && content[dataEnd - 1] === 0x0d) dataEnd -= 1;
+
+  return {
+    dataStart,
+    dataEnd,
+    nextCursor: endIdx + endStreamKeyword.length,
+  };
+}
+
+function decodePdfStreamText(
+  rawStream: Buffer,
+  dictWindow: string,
+  maxInflate: number,
+): { text: string; usedFlate: boolean } {
+  const shouldInflate =
+    dictWindow.includes("/FlateDecode") && rawStream.length > 0 && rawStream.length <= maxInflate;
+  if (!shouldInflate) {
+    return { text: rawStream.toString("latin1"), usedFlate: false };
+  }
+  try {
+    return {
+      text: zlib.inflateSync(rawStream, { maxOutputLength: maxInflate }).toString("latin1"),
+      usedFlate: true,
+    };
+  } catch {
+    // Some PDF generators omit the 2-byte zlib header; fall back to raw deflate before giving up
+    try {
+      return {
+        text: zlib.inflateRawSync(rawStream, { maxOutputLength: maxInflate }).toString("latin1"),
+        usedFlate: true,
+      };
+    } catch {
+      return { text: rawStream.toString("latin1"), usedFlate: false };
+    }
+  }
+}
+
+function buildPlainPdfFallback(rawUtf8: string, maxTotalText: number): ExtractedDocument {
+  const plainLines = rawUtf8
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim().length > 0 &&
+        !line.startsWith("%PDF-") &&
+        !line.startsWith("xref") &&
+        !line.startsWith("trailer") &&
+        !line.startsWith("startxref") &&
+        !/^\d{10}\s+\d{5}\s+[nf]/.test(line),
+    )
+    .join("\n")
+    .slice(0, maxTotalText);
+
+  return {
+    text: plainLines || rawUtf8.slice(0, maxTotalText),
+    method: "pdf-plain-fallback",
+    readableLength: plainLines.replace(/\s+/g, "").length,
+  };
+}
+
 function extractPdfText(content: Buffer): ExtractedDocument {
   // Guard zlib decompression against zip bombs via bounded output size
   const MAX_INFLATE = 2 * 1024 * 1024;
@@ -201,52 +283,24 @@ function extractPdfText(content: Buffer): ExtractedDocument {
   while (cursor < content.length) {
     const sIdx = content.indexOf(streamKeyword, cursor);
     if (sIdx === -1) break;
-    let dataStart = sIdx + streamKeyword.length;
-    if (content[dataStart] === 0x0d && content[dataStart + 1] === 0x0a) {
-      dataStart += 2;
-    } else if (content[dataStart] === 0x0a || content[dataStart] === 0x0d) {
-      dataStart += 1;
-    } else {
-      cursor = sIdx + 6;
+    const slice = resolvePdfStreamSlice(content, sIdx, streamKeyword.length, endStreamKeyword);
+    if (!slice) {
+      if (content.indexOf(endStreamKeyword, sIdx + streamKeyword.length) === -1) break;
+      cursor = sIdx + streamKeyword.length;
       continue;
     }
-    const eIdx = content.indexOf(endStreamKeyword, dataStart);
-    if (eIdx === -1) break;
-
-    let dataEnd = eIdx;
-    if (dataEnd > dataStart && content[dataEnd - 1] === 0x0a) dataEnd -= 1;
-    if (dataEnd > dataStart && content[dataEnd - 1] === 0x0d) dataEnd -= 1;
 
     const dictWindow = content.subarray(Math.max(0, sIdx - 256), sIdx).toString("latin1");
-    const rawStream = content.subarray(dataStart, dataEnd);
-    let streamStr = "";
-
-    if (dictWindow.includes("/FlateDecode") && rawStream.length > 0 && rawStream.length <= MAX_INFLATE) {
-      try {
-        streamStr = zlib.inflateSync(rawStream, { maxOutputLength: MAX_INFLATE }).toString("latin1");
-        usedFlate = true;
-      } catch {
-        try {
-          streamStr = zlib.inflateRawSync(rawStream, { maxOutputLength: MAX_INFLATE }).toString("latin1");
-          usedFlate = true;
-        } catch {
-          streamStr = rawStream.toString("latin1");
-        }
-      }
-    } else {
-      streamStr = rawStream.toString("latin1");
-    }
-
-    const ops = extractPdfOperators(streamStr);
-    if (ops.length > 0) {
-      extractedLines.push(...ops);
-    }
-    cursor = eIdx + endStreamKeyword.length;
+    const decoded = decodePdfStreamText(content.subarray(slice.dataStart, slice.dataEnd), dictWindow, MAX_INFLATE);
+    usedFlate = usedFlate || decoded.usedFlate;
+    extractedLines.push(...extractPdfOperators(decoded.text));
+    cursor = slice.nextCursor;
   }
 
   const rawUtf8 = content.toString("utf8");
-  const topOps = extractPdfOperators(rawUtf8);
-  const combined = Array.from(new Set([...extractedLines, ...topOps])).join("\n").slice(0, MAX_TOTAL_TEXT);
+  const combined = Array.from(new Set([...extractedLines, ...extractPdfOperators(rawUtf8)]))
+    .join("\n")
+    .slice(0, MAX_TOTAL_TEXT);
 
   if (combined.length > 0) {
     const fallbackLines = rawUtf8
@@ -261,25 +315,7 @@ function extractPdfText(content: Buffer): ExtractedDocument {
     };
   }
 
-  const plainLines = rawUtf8
-    .split(/\r?\n/)
-    .filter(
-      (line) =>
-        line.trim().length > 0 &&
-        !line.startsWith("%PDF-") &&
-        !line.startsWith("xref") &&
-        !line.startsWith("trailer") &&
-        !line.startsWith("startxref") &&
-        !/^\d{10}\s+\d{5}\s+[nf]/.test(line),
-    )
-    .join("\n")
-    .slice(0, MAX_TOTAL_TEXT);
-
-  return {
-    text: plainLines || rawUtf8.slice(0, MAX_TOTAL_TEXT),
-    method: "pdf-plain-fallback",
-    readableLength: plainLines.replace(/\s+/g, "").length,
-  };
+  return buildPlainPdfFallback(rawUtf8, MAX_TOTAL_TEXT);
 }
 
 function extractPngText(content: Buffer): ExtractedDocument {
@@ -347,49 +383,60 @@ function extractLineField(text: string, pattern: RegExp): string | null {
   return cleaned ? cleaned.slice(0, 120) : null;
 }
 
-/**
- * Parses structured recruitment offer attributes (employer, candidate, role, compensation,
- * dates, equity, sender domain, and upfront-fee scam indicators) from extracted text.
- */
-export function parsedFields(text: string): Record<string, unknown> {
+function extractCompensationFields(text: string): {
+  salary: ParsedAmount;
+  bonusMinor: number | null;
+  joiningBonusMinor: number | null;
+} {
   const salaryMatch = /(?:salary|ctc|base)[^\n]{0,40}/i.exec(text);
   const salary = parseAmount(salaryMatch ? salaryMatch[0] : "");
   const bonusMatch = /(?:annual\s+bonus|performance\s+bonus|bonus)[^\n]{0,40}/i.exec(text);
   const bonus = bonusMatch ? parseAmount(bonusMatch[0]) : null;
   const joiningMatch = /(?:joining\s+bonus|sign[- ]?on\s+bonus)[^\n]{0,40}/i.exec(text);
   const joiningBonus = joiningMatch ? parseAmount(joiningMatch[0]) : null;
+  return {
+    salary,
+    bonusMinor: bonus?.minor_units ?? null,
+    joiningBonusMinor: joiningBonus?.minor_units ?? null,
+  };
+}
 
+function collectMissingFields(params: {
+  baseMinor: number | null;
+  employer: string | null;
+  designation: string | null;
+  hasSenderEmail: boolean;
+}): string[] {
+  const missing: string[] = [];
+  if (params.baseMinor === null) missing.push("base_compensation");
+  if (!params.employer) missing.push("employer");
+  if (!params.designation) missing.push("designation");
+  if (!params.hasSenderEmail) missing.push("sender_email");
+  return missing;
+}
+
+const DATE_VALUE_GROUP = "([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\\s+[A-Za-z]{3,9}\\s+[0-9]{4})";
+const PAYMENT_SCAM_RE =
+  /\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b/i;
+
+/**
+ * Parses structured recruitment offer attributes (employer, candidate, role, compensation,
+ * dates, equity, sender domain, and upfront-fee scam indicators) from extracted text.
+ */
+export function parsedFields(text: string): Record<string, unknown> {
+  const { salary, bonusMinor, joiningBonusMinor } = extractCompensationFields(text);
   const emailMatch = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/.exec(text);
-  let employer = extractLineField(text, /^(?:employer|company|organization)\s*[:-]\s*(.+)$/im);
-  if (!employer && emailMatch?.[1]) {
-    const root = emailMatch[1].split(".")[0];
-    employer = root.charAt(0).toUpperCase() + root.slice(1);
-  }
-  let candidateName = extractLineField(text, /^(?:candidate(?:\s+name)?|offered\s+to|name)\s*[:-]\s*(.+)$/im);
-  if (!candidateName) {
-    candidateName = extractLineField(text, /^dear\s+([A-Za-z][A-Za-z .'-]{1,60}),?$/im);
-  }
+  const explicitEmployer = extractLineField(text, /^(?:employer|company|organization)\s*[:-]\s*(.+)$/im);
+  const domainRoot = emailMatch?.[1]?.split(".")[0];
+  const employer = explicitEmployer ?? (domainRoot ? domainRoot.charAt(0).toUpperCase() + domainRoot.slice(1) : null);
+
+  const candidateName =
+    extractLineField(text, /^(?:candidate(?:\s+name)?|offered\s+to|name)\s*[:-]\s*(.+)$/im) ??
+    extractLineField(text, /^dear\s+([A-Za-z][A-Za-z .'-]{1,60}),?$/im);
   const designation = extractLineField(text, /^(?:designation|role|position|title|job\s+title)\s*[:-]\s*(.+)$/im);
   const equity = extractLineField(text, /^(?:equity|esop|rsu|stock\s+options)\s*[:-]\s*(.+)$/im);
-  const issueDate = extractLineField(
-    text,
-    /(?:issue\s+date|date\s+of\s+offer|dated?)\s*[:-]\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})/im,
-  );
-  const joiningDate = extractLineField(
-    text,
-    /(?:joining\s+date|start\s+date|doj)\s*[:-]\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})/im,
-  );
-
-  const missingFields: string[] = [];
-  if (salary.minor_units === null) missingFields.push("base_compensation");
-  if (!employer) missingFields.push("employer");
-  if (!designation) missingFields.push("designation");
-  if (!emailMatch) missingFields.push("sender_email");
-
-  const paymentLanguage =
-    /\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b/i.test(
-      text,
-    );
+  const issueDate = extractLineField(text, new RegExp(`(?:issue\\s+date|date\\s+of\\s+offer|dated?)\\s*[:-]\\s*${DATE_VALUE_GROUP}`, "im"));
+  const joiningDate = extractLineField(text, new RegExp(`(?:joining\\s+date|start\\s+date|doj)\\s*[:-]\\s*${DATE_VALUE_GROUP}`, "im"));
 
   const result: Record<string, unknown> = {
     base_minor: salary.minor_units,
@@ -397,7 +444,7 @@ export function parsedFields(text: string): Record<string, unknown> {
     confidence: salary.confidence,
     unparseable_reason: salary.reason,
     email_domain: emailMatch ? emailMatch[1].toLowerCase() : null,
-    payment_language: paymentLanguage,
+    payment_language: PAYMENT_SCAM_RE.test(text),
     employer,
     candidate_name: candidateName,
     designation,
@@ -405,13 +452,14 @@ export function parsedFields(text: string): Record<string, unknown> {
     joining_date: joiningDate,
     equity,
     frequency: salary.minor_units !== null ? "ANNUAL" : null,
-    missing_fields: missingFields,
+    missing_fields: collectMissingFields({
+      baseMinor: salary.minor_units,
+      employer,
+      designation,
+      hasSenderEmail: Boolean(emailMatch),
+    }),
   };
-  if (bonus && bonus.minor_units !== null) {
-    result.bonus_minor = bonus.minor_units;
-  }
-  if (joiningBonus && joiningBonus.minor_units !== null) {
-    result.joining_bonus_minor = joiningBonus.minor_units;
-  }
+  if (bonusMinor !== null) result.bonus_minor = bonusMinor;
+  if (joiningBonusMinor !== null) result.joining_bonus_minor = joiningBonusMinor;
   return result;
 }

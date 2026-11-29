@@ -2,4 +2,9 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 
-createRoot(document.getElementById("root")!).render(<App />);
+const rootElement = document.getElementById("root");
+if (!rootElement) {
+  throw new Error("Application mount element #root was not found.");
+}
+
+createRoot(rootElement).render(<App />);

@@ -210,62 +210,60 @@ function formatBitsForMask(mask: number): number {
   return ((data << 10) | rem) ^ 0x5412;
 }
 
-function buildQrMatrix(verifyUrl: string): boolean[][] {
-  const rawBytes = Buffer.from(verifyUrl, "utf8");
-  const spec =
-    QR_VERSIONS_M.find((v) => v.dataCodewords - 2 >= rawBytes.length) ??
-    QR_VERSIONS_M[QR_VERSIONS_M.length - 1];
-  const payloadBytes = rawBytes.subarray(0, spec.dataCodewords - 2);
-  const codewords = encodeQrPayload(payloadBytes, spec);
+function setQrModule(
+  isFunc: boolean[][],
+  base: boolean[][],
+  size: number,
+  r: number,
+  c: number,
+  dark: boolean,
+): void {
+  if (r >= 0 && r < size && c >= 0 && c < size) {
+    isFunc[r][c] = true;
+    base[r][c] = dark;
+  }
+}
 
-  const size = spec.size;
-  const isFunc: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-  const base: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-
-  const setFunc = (r: number, c: number, dark: boolean): void => {
-    if (r >= 0 && r < size && c >= 0 && c < size) {
-      isFunc[r][c] = true;
-      base[r][c] = dark;
+function placeFinderPattern(isFunc: boolean[][], base: boolean[][], size: number, row0: number, col0: number): void {
+  for (let r = -1; r <= 7; r += 1) {
+    for (let c = -1; c <= 7; c += 1) {
+      const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+      const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+      const onCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+      setQrModule(isFunc, base, size, row0 + r, col0 + c, inBox && (onBorder || onCore));
     }
-  };
+  }
+}
 
-  const placeFinder = (row0: number, col0: number): void => {
-    for (let r = -1; r <= 7; r += 1) {
-      for (let c = -1; c <= 7; c += 1) {
-        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const onCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        setFunc(row0 + r, col0 + c, inBox && (onBorder || onCore));
-      }
+function placeAlignmentPattern(isFunc: boolean[][], base: boolean[][], size: number, cy: number, cx: number): void {
+  for (let dr = -2; dr <= 2; dr += 1) {
+    for (let dc = -2; dc <= 2; dc += 1) {
+      const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+      setQrModule(isFunc, base, size, cy + dr, cx + dc, dark);
     }
-  };
+  }
+}
 
-  placeFinder(0, 0);
-  placeFinder(0, size - 7);
-  placeFinder(size - 7, 0);
+function placeFunctionModules(isFunc: boolean[][], base: boolean[][], spec: QrVersionSpec): void {
+  const { size } = spec;
+  placeFinderPattern(isFunc, base, size, 0, 0);
+  placeFinderPattern(isFunc, base, size, 0, size - 7);
+  placeFinderPattern(isFunc, base, size, size - 7, 0);
 
-  // Timing patterns
   for (let i = 8; i < size - 8; i += 1) {
-    setFunc(6, i, i % 2 === 0);
-    setFunc(i, 6, i % 2 === 0);
+    setQrModule(isFunc, base, size, 6, i, i % 2 === 0);
+    setQrModule(isFunc, base, size, i, 6, i % 2 === 0);
   }
 
-  // Alignment patterns (skipping overlaps with finders)
   for (const cy of spec.alignCenters) {
     for (const cx of spec.alignCenters) {
-      if ((cy === 6 && cx === 6) || (cy === 6 && cx > size - 10) || (cy > size - 10 && cx === 6)) {
-        continue;
-      }
-      for (let dr = -2; dr <= 2; dr += 1) {
-        for (let dc = -2; dc <= 2; dc += 1) {
-          const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
-          setFunc(cy + dr, cx + dc, dark);
-        }
+      const overlapsFinder = (cy === 6 && cx === 6) || (cy === 6 && cx > size - 10) || (cy > size - 10 && cx === 6);
+      if (!overlapsFinder) {
+        placeAlignmentPattern(isFunc, base, size, cy, cx);
       }
     }
   }
 
-  // Reserve format info strips + dark module
   for (let i = 0; i < 9; i += 1) {
     if (i !== 6) {
       isFunc[8][i] = true;
@@ -276,9 +274,10 @@ function buildQrMatrix(verifyUrl: string): boolean[][] {
     isFunc[8][size - 1 - i] = true;
     isFunc[size - 1 - i][8] = true;
   }
-  setFunc(size - 8, 8, true);
+  setQrModule(isFunc, base, size, size - 8, 8, true);
+}
 
-  // Place data & ECC bits in standard upward/downward 2-column zigzag
+function placeDataBits(isFunc: boolean[][], base: boolean[][], size: number, codewords: Uint8Array): void {
   let bitIdx = 0;
   const totalBits = codewords.length * 8;
   for (let right = size - 1; right >= 1; right -= 2) {
@@ -289,113 +288,122 @@ function buildQrMatrix(verifyUrl: string): boolean[][] {
       for (let j = 0; j < 2; j += 1) {
         const c = right - j;
         if (!isFunc[r][c] && bitIdx < totalBits) {
-          const dark = Boolean((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1);
-          base[r][c] = dark;
+          base[r][c] = Boolean((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1);
           bitIdx += 1;
         }
       }
     }
   }
+}
 
-  const maskFn = (mask: number, r: number, c: number): boolean => {
-    switch (mask) {
-      case 0:
-        return (r + c) % 2 === 0;
-      case 1:
-        return r % 2 === 0;
-      case 2:
-        return c % 3 === 0;
-      case 3:
-        return (r + c) % 3 === 0;
-      case 4:
-        return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
-      case 5:
-        return ((r * c) % 2) + ((r * c) % 3) === 0;
-      case 6:
-        return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
-      default:
-        return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
-    }
-  };
+function qrMaskBit(mask: number, r: number, c: number): boolean {
+  switch (mask) {
+    case 0:
+      return (r + c) % 2 === 0;
+    case 1:
+      return r % 2 === 0;
+    case 2:
+      return c % 3 === 0;
+    case 3:
+      return (r + c) % 3 === 0;
+    case 4:
+      return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5:
+      return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6:
+      return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default:
+      return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+  }
+}
 
-  const applyMaskAndFormat = (mask: number): boolean[][] => {
-    const grid = base.map((row, r) =>
-      row.map((val, c) => (isFunc[r][c] ? val : val !== maskFn(mask, r, c))),
-    );
-    const fmt = formatBitsForMask(mask);
-    for (let i = 0; i < 6; i += 1) {
-      const bit = Boolean((fmt >>> i) & 1);
-      grid[8][i] = bit;
-      grid[size - 1 - i][8] = bit;
-    }
-    const bit6 = Boolean((fmt >>> 6) & 1);
-    const bit7 = Boolean((fmt >>> 7) & 1);
-    const bit8 = Boolean((fmt >>> 8) & 1);
-    grid[8][7] = bit6;
-    grid[size - 7][8] = bit6;
-    grid[8][8] = bit7;
-    grid[8][size - 8] = bit7;
-    grid[7][8] = bit8;
-    grid[8][size - 7] = bit8;
-    for (let i = 9; i < 15; i += 1) {
-      const bit = Boolean((fmt >>> i) & 1);
-      grid[14 - i][8] = bit;
-      grid[8][size - 15 + i] = bit;
-    }
-    return grid;
-  };
+function applyMaskAndFormat(base: boolean[][], isFunc: boolean[][], size: number, mask: number): boolean[][] {
+  const grid = base.map((row, r) => row.map((val, c) => (isFunc[r][c] ? val : val !== qrMaskBit(mask, r, c))));
+  const fmt = formatBitsForMask(mask);
+  for (let i = 0; i < 6; i += 1) {
+    const bit = Boolean((fmt >>> i) & 1);
+    grid[8][i] = bit;
+    grid[size - 1 - i][8] = bit;
+  }
+  const bit6 = Boolean((fmt >>> 6) & 1);
+  const bit7 = Boolean((fmt >>> 7) & 1);
+  const bit8 = Boolean((fmt >>> 8) & 1);
+  grid[8][7] = bit6;
+  grid[size - 7][8] = bit6;
+  grid[8][8] = bit7;
+  grid[8][size - 8] = bit7;
+  grid[7][8] = bit8;
+  grid[8][size - 7] = bit8;
+  for (let i = 9; i < 15; i += 1) {
+    const bit = Boolean((fmt >>> i) & 1);
+    grid[14 - i][8] = bit;
+    grid[8][size - 15 + i] = bit;
+  }
+  return grid;
+}
 
-  const penaltyScore = (grid: boolean[][]): number => {
-    let score = 0;
-    for (let r = 0; r < size; r += 1) {
-      let runLen = 1;
-      for (let c = 1; c < size; c += 1) {
-        if (grid[r][c] === grid[r][c - 1]) {
-          runLen += 1;
-        } else {
-          if (runLen >= 5) score += 3 + (runLen - 5);
-          runLen = 1;
-        }
+function scoreLineRuns(grid: boolean[][], size: number, horizontal: boolean): number {
+  let score = 0;
+  for (let outer = 0; outer < size; outer += 1) {
+    let runLen = 1;
+    let prev = horizontal ? grid[outer][0] : grid[0][outer];
+    for (let inner = 1; inner < size; inner += 1) {
+      const curr = horizontal ? grid[outer][inner] : grid[inner][outer];
+      if (curr === prev) {
+        runLen += 1;
+      } else {
+        if (runLen >= 5) score += 3 + (runLen - 5);
+        runLen = 1;
+        prev = curr;
       }
-      if (runLen >= 5) score += 3 + (runLen - 5);
     }
+    if (runLen >= 5) score += 3 + (runLen - 5);
+  }
+  return score;
+}
+
+function scoreBlocksAndBalance(grid: boolean[][], size: number): number {
+  let score = 0;
+  let darkCount = 0;
+  for (let r = 0; r < size; r += 1) {
     for (let c = 0; c < size; c += 1) {
-      let runLen = 1;
-      for (let r = 1; r < size; r += 1) {
-        if (grid[r][c] === grid[r - 1][c]) {
-          runLen += 1;
-        } else {
-          if (runLen >= 5) score += 3 + (runLen - 5);
-          runLen = 1;
-        }
-      }
-      if (runLen >= 5) score += 3 + (runLen - 5);
-    }
-    let darkCount = 0;
-    for (let r = 0; r < size; r += 1) {
-      for (let c = 0; c < size; c += 1) {
-        if (grid[r][c]) darkCount += 1;
-        if (
-          r + 1 < size &&
-          c + 1 < size &&
-          grid[r][c] === grid[r][c + 1] &&
-          grid[r][c] === grid[r + 1][c] &&
-          grid[r][c] === grid[r + 1][c + 1]
-        ) {
-          score += 3;
-        }
+      const val = grid[r][c];
+      if (val) darkCount += 1;
+      const hasRight = c + 1 < size;
+      const hasDown = r + 1 < size;
+      if (hasRight && hasDown && val === grid[r][c + 1] && val === grid[r + 1][c] && val === grid[r + 1][c + 1]) {
+        score += 3;
       }
     }
-    const percent = (darkCount * 100) / (size * size);
-    score += Math.floor(Math.abs(percent - 50) / 5) * 10;
-    return score;
-  };
+  }
+  const percent = (darkCount * 100) / (size * size);
+  return score + Math.floor(Math.abs(percent - 50) / 5) * 10;
+}
 
-  let bestGrid = applyMaskAndFormat(0);
-  let bestScore = penaltyScore(bestGrid);
-  for (let m = 1; m < 8; m += 1) {
-    const candidate = applyMaskAndFormat(m);
-    const sc = penaltyScore(candidate);
+function computePenaltyScore(grid: boolean[][]): number {
+  const size = grid.length;
+  return scoreLineRuns(grid, size, true) + scoreLineRuns(grid, size, false) + scoreBlocksAndBalance(grid, size);
+}
+
+function buildQrMatrix(verifyUrl: string): boolean[][] {
+  const rawBytes = Buffer.from(verifyUrl, "utf8");
+  const spec =
+    QR_VERSIONS_M.find((v) => v.dataCodewords - 2 >= rawBytes.length) ??
+    QR_VERSIONS_M[QR_VERSIONS_M.length - 1];
+  const codewords = encodeQrPayload(rawBytes.subarray(0, spec.dataCodewords - 2), spec);
+
+  const size = spec.size;
+  const isFunc: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+  const base: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+
+  placeFunctionModules(isFunc, base, spec);
+  placeDataBits(isFunc, base, size, codewords);
+
+  let bestGrid = applyMaskAndFormat(base, isFunc, size, 0);
+  let bestScore = computePenaltyScore(bestGrid);
+  for (let mask = 1; mask < 8; mask += 1) {
+    const candidate = applyMaskAndFormat(base, isFunc, size, mask);
+    const sc = computePenaltyScore(candidate);
     if (sc < bestScore) {
       bestScore = sc;
       bestGrid = candidate;

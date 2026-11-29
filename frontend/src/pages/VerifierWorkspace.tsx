@@ -2,7 +2,11 @@ import { FormEvent, useState } from "react";
 import { api } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 
+/**
+ * Restricted verifier workspace returning confirmed blacklist status and decision dates without exposing narratives.
+ */
 export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
   const [identifier, setIdentifier] = useState("");
   const [matches, setMatches] = useState<Array<{
@@ -10,27 +14,21 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
     category: string;
     decision_date: string;
   }> | null>(null);
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busyKey, failure, run } = useAsyncAction();
+  const busy = busyKey === "lookup";
 
   async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setFailure("");
-    setBusy(true);
-    try {
-      const result = await api<{
-        matches: Array<{ status: string; category: string; decision_date: string }>;
-      }>(`/blacklist?identifier=${encodeURIComponent(identifier)}`, token);
-      setMatches(result.matches);
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error
-          ? requestError.message
-          : "Could not complete the restricted lookup.",
-      );
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      "lookup",
+      async () => {
+        const result = await api<{
+          matches: Array<{ status: string; category: string; decision_date: string }>;
+        }>(`/blacklist?identifier=${encodeURIComponent(identifier)}`, token);
+        setMatches(result.matches);
+      },
+      { fallback: "Could not complete the restricted lookup." },
+    );
   }
 
   return (

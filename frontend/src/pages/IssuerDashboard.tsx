@@ -4,7 +4,12 @@ import { api, downloadProtectedFile, type CompanyProfile, type IssuedOffer } fro
 import { CompanyProfilePanel } from "../components/issuer/CompanyProfilePanel";
 import { IssuedOffersPanel } from "../components/issuer/IssuedOffersPanel";
 import { Alert, CopyButton, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 
+/**
+ * HR issuer workspace for onboarding corporate domains, rotating/revoking Ed25519 keys,
+ * and signing verifiable offer letters.
+ */
 export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const [candidateId, setCandidateId] = useState("");
@@ -12,9 +17,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   const [baseMinor, setBaseMinor] = useState("");
   const [currency, setCurrency] = useState("INR");
   const [verifyUrl, setVerifyUrl] = useState("");
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
 
   const profile = useQuery({
     queryKey: ["issuer-company"],
@@ -27,157 +30,137 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   });
 
   async function onboardCompany(name: string, domain: string): Promise<void> {
-    setBusy("onboard");
-    setNotice("");
-    setFailure("");
-    try {
-      const res = await api<{ domain: string; dns_txt_host: string; dns_txt_record: string }>(
-        "/issuer/company",
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, domain }),
-        },
-      );
-      setNotice(
-        `Company ${res.domain} registered with an Ed25519 key. Publish TXT record ${res.dns_txt_record} at ${res.dns_txt_host} to verify.`,
-      );
-      await cache.invalidateQueries({ queryKey: ["issuer-company"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not onboard company.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "onboard",
+      async () => {
+        const res = await api<{ domain: string; dns_txt_host: string; dns_txt_record: string }>(
+          "/issuer/company",
+          token,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, domain }),
+          },
+        );
+        setNotice(
+          `Company ${res.domain} registered with an Ed25519 key. Publish TXT record ${res.dns_txt_record} at ${res.dns_txt_host} to verify.`,
+        );
+        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      },
+      { fallback: "Could not onboard company." },
+    );
   }
 
   async function verifyDomain(simulateDemo: boolean): Promise<void> {
-    setBusy(simulateDemo ? "verify-demo" : "verify-dns");
-    setNotice("");
-    setFailure("");
-    try {
-      const res = await api<{ verified: boolean; mode: string; note: string }>(
-        "/issuer/company/verify-domain",
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ simulate_demo: simulateDemo }),
-        },
-      );
-      setNotice(res.note);
-      await cache.invalidateQueries({ queryKey: ["issuer-company"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Domain verification failed.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      simulateDemo ? "verify-demo" : "verify-dns",
+      async () => {
+        const res = await api<{ verified: boolean; mode: string; note: string }>(
+          "/issuer/company/verify-domain",
+          token,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ simulate_demo: simulateDemo }),
+          },
+        );
+        setNotice(res.note);
+        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      },
+      { fallback: "Domain verification failed." },
+    );
   }
 
   async function rotateKey(revokePrevious: boolean): Promise<void> {
-    setBusy("rotate-key");
-    setNotice("");
-    setFailure("");
-    try {
-      const res = await api<{ key_version: number; revoke_previous: boolean }>(
-        "/issuer/company/rotate-key",
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ revoke_previous: revokePrevious }),
-        },
-      );
-      setNotice(
-        res.revoke_previous
-          ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
-          : `Rotated company Ed25519 signing key to version v${res.key_version}. Prior issued offers remain valid.`,
-      );
-      await cache.invalidateQueries({ queryKey: ["issuer-company"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not rotate key.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "rotate-key",
+      async () => {
+        const res = await api<{ key_version: number; revoke_previous: boolean }>(
+          "/issuer/company/rotate-key",
+          token,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ revoke_previous: revokePrevious }),
+          },
+        );
+        setNotice(
+          res.revoke_previous
+            ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
+            : `Rotated company Ed25519 signing key to version v${res.key_version}. Prior issued offers remain valid.`,
+        );
+        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      },
+      { fallback: "Could not rotate key." },
+    );
   }
 
   async function revokeKey(): Promise<void> {
-    setBusy("revoke-key");
-    setNotice("");
-    setFailure("");
-    try {
-      await api("/issuer/company/revoke-key", token, { method: "POST" });
-      setNotice("Company Ed25519 signing key revoked permanently.");
-      await cache.invalidateQueries({ queryKey: ["issuer-company"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not revoke key.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "revoke-key",
+      async () => {
+        await api("/issuer/company/revoke-key", token, { method: "POST" });
+        setNotice("Company Ed25519 signing key revoked permanently.");
+        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      },
+      { fallback: "Could not revoke key." },
+    );
   }
 
   async function issueOffer(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setBusy("issue");
-    setNotice("");
-    setFailure("");
     setVerifyUrl("");
-    try {
-      const res = await api<{ id: string; verify_path: string; note: string }>(
-        "/issuer/offers",
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            candidate_user_id: candidateId.trim(),
-            title,
-            base_minor: Number(baseMinor),
-            currency,
-          }),
-        },
-      );
-      setVerifyUrl(`${window.location.origin}${res.verify_path}`);
-      setNotice(`Signed offer issued (${res.id.slice(0, 8)}).`);
-      setTitle("");
-      setBaseMinor("");
-      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not issue the offer.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "issue",
+      async () => {
+        const res = await api<{ id: string; verify_path: string; note: string }>(
+          "/issuer/offers",
+          token,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              candidate_user_id: candidateId.trim(),
+              title,
+              base_minor: Number(baseMinor),
+              currency,
+            }),
+          },
+        );
+        setVerifyUrl(`${window.location.origin}${res.verify_path}`);
+        setNotice(`Signed offer issued (${res.id.slice(0, 8)}).`);
+        setTitle("");
+        setBaseMinor("");
+        await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+      },
+      { fallback: "Could not issue the offer." },
+    );
   }
 
   async function revokeOffer(offerId: string): Promise<void> {
-    setBusy(`revoke:${offerId}`);
-    setNotice("");
-    setFailure("");
-    try {
-      await api(`/issuer/offers/${offerId}/revoke`, token, { method: "POST" });
-      setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
-      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not revoke offer.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      `revoke:${offerId}`,
+      async () => {
+        await api(`/issuer/offers/${offerId}/revoke`, token, { method: "POST" });
+        setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
+        await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+      },
+      { fallback: "Could not revoke offer." },
+    );
   }
 
   async function downloadArtifact(offerId: string, kind: "pdf" | "qr"): Promise<void> {
-    setBusy(`${kind}:${offerId}`);
-    setFailure("");
-    try {
-      await downloadProtectedFile(
-        `/issuer/offers/${offerId}/${kind}`,
-        token,
-        `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
-      );
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Download failed.");
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      `${kind}:${offerId}`,
+      async () => {
+        await downloadProtectedFile(
+          `/issuer/offers/${offerId}/${kind}`,
+          token,
+          `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
+        );
+      },
+      { fallback: "Download failed.", keepNotice: true },
+    );
   }
 
   const company = profile.data?.company ?? null;
@@ -195,7 +178,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
         company={company}
         isLoading={profile.isLoading}
         isLoaded={Boolean(profile.data)}
-        busy={busy}
+        busy={busyKey}
         onOnboard={onboardCompany}
         onVerifyDomain={verifyDomain}
         onRotateKey={rotateKey}
@@ -257,9 +240,9 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
             </div>
             <button
               type="submit"
-              disabled={busy === "issue" || !company || company.key_revoked}
+              disabled={busyKey === "issue" || !company || company.key_revoked}
             >
-              {busy === "issue" ? "Signing…" : "Sign & issue offer"}
+              {busyKey === "issue" ? "Signing…" : "Sign & issue offer"}
             </button>
           </form>
 
@@ -279,7 +262,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
           isLoading={issued.isLoading}
           isError={issued.isError}
           errorMessage={issued.error instanceof Error ? issued.error.message : undefined}
-          busy={busy}
+          busy={busyKey}
           onDownloadArtifact={downloadArtifact}
           onRevokeOffer={revokeOffer}
         />

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Offer, type Share } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 
 /**
  * Candidate Pay Passport workspace for minting field-scoped, time-bounded, view-capped
@@ -30,9 +31,8 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const [expiryDays, setExpiryDays] = useState(7);
   const [viewCap, setViewCap] = useState(10);
   const [createdToken, setCreatedToken] = useState("");
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
+  const busy = busyKey === "create";
 
   const eligible = useMemo(
     () => offers.data?.items.filter((offer) => offer.trust_level !== "RED") ?? [],
@@ -41,54 +41,48 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
 
   async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setFailure("");
-    setNotice("");
     setCreatedToken("");
-    setBusy(true);
-    try {
-      const expiresAt = new Date(Date.now() + expiryDays * 86400000).toISOString();
-      const share = await api<{ share_token: string }>("/shares", token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          offer_id: offerId,
-          recipient,
-          fields: [
-            { name: "base", mode: baseMode },
-            { name: "bonus", mode: bonusMode },
-            { name: "joining_bonus", mode: joiningBonusMode },
-            { name: "equity", mode: equityMode },
-            { name: "currency", mode: currencyMode },
-            { name: "frequency", mode: frequencyMode },
-          ],
-          expires_at: expiresAt,
-          view_cap: viewCap,
-        }),
-      });
-      setCreatedToken(share.share_token);
-      setNotice("Consent link minted. Copy it now—for your security, the raw token is shown once.");
-      setRecipient("");
-      await cache.invalidateQueries({ queryKey: ["shares"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Could not create share.",
-      );
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      "create",
+      async () => {
+        const expiresAt = new Date(Date.now() + expiryDays * 86400000).toISOString();
+        const share = await api<{ share_token: string }>("/shares", token, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            offer_id: offerId,
+            recipient,
+            fields: [
+              { name: "base", mode: baseMode },
+              { name: "bonus", mode: bonusMode },
+              { name: "joining_bonus", mode: joiningBonusMode },
+              { name: "equity", mode: equityMode },
+              { name: "currency", mode: currencyMode },
+              { name: "frequency", mode: frequencyMode },
+            ],
+            expires_at: expiresAt,
+            view_cap: viewCap,
+          }),
+        });
+        setCreatedToken(share.share_token);
+        setNotice("Consent link minted. Copy it now—for your security, the raw token is shown once.");
+        setRecipient("");
+        await cache.invalidateQueries({ queryKey: ["shares"] });
+      },
+      { fallback: "Could not create share." },
+    );
   }
 
   async function revoke(id: string): Promise<void> {
-    setFailure("");
-    try {
-      await api<void>(`/shares/${id}`, token, { method: "DELETE" });
-      setNotice("Access revoked immediately. Existing links now return 410 Gone.");
-      await cache.invalidateQueries({ queryKey: ["shares"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Could not revoke share.",
-      );
-    }
+    await run(
+      `revoke:${id}`,
+      async () => {
+        await api<void>(`/shares/${id}`, token, { method: "DELETE" });
+        setNotice("Access revoked immediately. Existing links now return 410 Gone.");
+        await cache.invalidateQueries({ queryKey: ["shares"] });
+      },
+      { fallback: "Could not revoke share." },
+    );
   }
 
   const shareUrl = createdToken ? `${window.location.origin}/share/${createdToken}` : "";

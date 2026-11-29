@@ -77,29 +77,38 @@ export function buildKeyRing(
   return { activeKeyId, keyRing };
 }
 
-/**
- * Resolves runtime configuration from environment variables and enforces strict
- * production secret hygiene whenever ENV=production or NODE_ENV=production.
- */
-export function getSettings(): AppSettings {
-  const fallbackEnv = process.env.NODE_ENV === "production" ? "production" : "demo";
-  const env = (process.env.ENV || fallbackEnv).toLowerCase();
-  const isProdStrict = env === "production";
+function parseCookieSecureOverride(raw: string | undefined): boolean | null {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return null;
+}
 
+function resolveJwtSecret(isProdStrict: boolean): string {
   const jwtSecretEnv = process.env.JWT_SECRET || "";
   if (isProdStrict && (jwtSecretEnv.length < 32 || jwtSecretEnv === DEFAULT_JWT_SECRET)) {
     throw new Error("ENV=production requires a unique JWT_SECRET of at least 32 characters.");
   }
+  return jwtSecretEnv.length >= 32 ? jwtSecretEnv : DEFAULT_JWT_SECRET;
+}
 
+function resolveMasterKeyConfig(isProdStrict: boolean): {
+  masterKeyBytes: Buffer;
+  activeKeyId: string;
+  keyRing: Map<string, Buffer>;
+} {
   const masterKeyRaw = process.env.MASTER_KEY || DEFAULT_MASTER_KEY;
   const masterKeysEnv = process.env.MASTER_KEYS || "";
-  if (isProdStrict && masterKeyRaw === DEFAULT_MASTER_KEY && !masterKeysEnv.trim()) {
+  const hasMasterKeys = Boolean(masterKeysEnv.trim());
+
+  if (isProdStrict && masterKeyRaw === DEFAULT_MASTER_KEY && !hasMasterKeys) {
     throw new Error("ENV=production requires a non-default 32-byte base64url MASTER_KEY or MASTER_KEYS.");
   }
+
   const decodedKey = decodeBase64Url(masterKeyRaw);
-  if (isProdStrict && !masterKeysEnv.trim() && decodedKey.length < 32) {
+  if (isProdStrict && !hasMasterKeys && decodedKey.length < 32) {
     throw new Error("MASTER_KEY must decode to at least 32 bytes in production.");
   }
+
   const baseKeyBytes =
     decodedKey.length >= 32
       ? decodedKey.subarray(0, 32)
@@ -110,36 +119,53 @@ export function getSettings(): AppSettings {
     masterKeysEnv,
     (process.env.MASTER_KEY_ID || "").trim(),
   );
-  const activeKeyBytes = keyRing.get(activeKeyId) ?? baseKeyBytes;
-
-  if (isProdStrict && masterKeysEnv.trim() && activeKeyId === "v1" && masterKeyRaw === DEFAULT_MASTER_KEY) {
+  if (isProdStrict && hasMasterKeys && activeKeyId === "v1" && masterKeyRaw === DEFAULT_MASTER_KEY) {
     throw new Error("ENV=production requires at least one valid 32-byte key in MASTER_KEYS.");
   }
 
-  const cookieSecureEnv = process.env.COOKIE_SECURE;
-  const cookieSecureOverride =
-    cookieSecureEnv === "true" ? true : cookieSecureEnv === "false" ? false : null;
+  return {
+    masterKeyBytes: keyRing.get(activeKeyId) ?? baseKeyBytes,
+    activeKeyId,
+    keyRing,
+  };
+}
 
-  const dataFilePath =
-    process.env.OFFERSECURE_DATA_FILE ||
-    (process.env.VERCEL
-      ? path.join(os.tmpdir(), "offersecure-store.json")
-      : path.resolve(process.cwd(), ".data", "offersecure-store.json"));
+function resolveDataFilePath(): string {
+  if (process.env.OFFERSECURE_DATA_FILE) {
+    return process.env.OFFERSECURE_DATA_FILE;
+  }
+  return process.env.VERCEL
+    ? path.join(os.tmpdir(), "offersecure-store.json")
+    : path.resolve(process.cwd(), ".data", "offersecure-store.json");
+}
 
-  const corsOrigins = (process.env.CORS_ORIGINS || "")
+function parseCorsOrigins(raw: string | undefined): string[] {
+  return (raw || "")
     .split(",")
-    .map((o) => o.trim().replace(/\/$/, ""))
+    .map((origin) => origin.trim().replace(/\/$/, ""))
     .filter(Boolean);
+}
+
+/**
+ * Resolves runtime configuration from environment variables and enforces strict
+ * production secret hygiene whenever ENV=production or NODE_ENV=production.
+ */
+export function getSettings(): AppSettings {
+  const fallbackEnv = process.env.NODE_ENV === "production" ? "production" : "demo";
+  const env = (process.env.ENV || fallbackEnv).toLowerCase();
+  const isProdStrict = env === "production";
+  const jwtSecret = resolveJwtSecret(isProdStrict);
+  const { masterKeyBytes, activeKeyId, keyRing } = resolveMasterKeyConfig(isProdStrict);
 
   return {
     env,
-    jwtSecret: jwtSecretEnv.length >= 32 ? jwtSecretEnv : DEFAULT_JWT_SECRET,
-    masterKeyBytes: activeKeyBytes,
+    jwtSecret,
+    masterKeyBytes,
     activeKeyId,
     keyRing,
-    corsOrigins,
+    corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
     googleCloudOcrEndpoint: (process.env.GOOGLE_CLOUD_OCR_ENDPOINT || "").trim(),
-    dataFilePath,
+    dataFilePath: resolveDataFilePath(),
     accessTokenMinutes: 15,
     refreshTokenDays: 7,
     uploadMaxBytes: 5 * 1024 * 1024,
@@ -151,6 +177,6 @@ export function getSettings(): AppSettings {
     aiExplanationsEnabled: process.env.AI_EXPLANATIONS_ENABLED === "true",
     firebaseAuthEnabled: process.env.FIREBASE_AUTH_ENABLED === "true",
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID || "",
-    cookieSecureOverride,
+    cookieSecureOverride: parseCookieSecureOverride(process.env.COOKIE_SECURE),
   };
 }

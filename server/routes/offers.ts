@@ -51,6 +51,106 @@ function isTrustedDomain(domain: string, appStore: AppStore, env: string): boole
   return env !== "production" && domain === "acme.test";
 }
 
+function evaluateDomainSignal(domain: string | null, appStore: AppStore, env: string): Signal {
+  if (!domain) {
+    return {
+      name: "domain",
+      weight: 10,
+      level: "RISK",
+      evidence: "missing",
+      explanation: "No corporate email domain was extracted from the offer.",
+    };
+  }
+  if (FREE_EMAILS.has(domain)) {
+    return {
+      name: "domain",
+      weight: 45,
+      level: "HARD_RED_FLAG",
+      evidence: domain,
+      explanation: `A free-mail domain (${domain}) was used for a corporate offer — a strong fraud indicator.`,
+    };
+  }
+  if (!isTrustedDomain(domain, appStore, env)) {
+    return {
+      name: "domain",
+      weight: 15,
+      level: "RISK",
+      evidence: domain,
+      explanation: `The issuing domain (${domain}) is not registered in the verified company directory.`,
+    };
+  }
+  return {
+    name: "domain",
+    weight: 10,
+    level: "POSITIVE",
+    evidence: domain,
+    explanation: "Email domain matches a registered and verified company.",
+  };
+}
+
+function evaluateDuplicateSignal(
+  offer: Offer,
+  candidates: Offer[],
+  simhashDistanceThreshold: number,
+): Signal {
+  if (candidates.some((other) => other.fingerprint === offer.fingerprint)) {
+    return {
+      name: "duplicate",
+      weight: 40,
+      level: "RISK",
+      evidence: "exact",
+      explanation:
+        "This document's exact text was already uploaded by another account — potential offer recycling.",
+    };
+  }
+  if (candidates.some((other) => hammingDistance(other.simhash, offer.simhash) <= simhashDistanceThreshold)) {
+    return {
+      name: "duplicate",
+      weight: 25,
+      level: "RISK",
+      evidence: "near",
+      explanation:
+        "A near-identical offer was found across accounts. Review differences carefully before accepting.",
+    };
+  }
+  return {
+    name: "duplicate",
+    weight: 0,
+    level: "NEUTRAL",
+    evidence: "none",
+    explanation: "No matching or near-duplicate document found across the platform.",
+  };
+}
+
+function evaluateSignatureSignal(offer: Offer, appStore: AppStore): Signal {
+  if (offer.state === "REVOKED") {
+    return {
+      name: "issuer_signature",
+      weight: 70,
+      level: "HARD_RED_FLAG",
+      evidence: "revoked",
+      explanation: "The issuing company has revoked this offer — it is no longer valid.",
+    };
+  }
+  if (issuerSignatureValid(offer, appStore)) {
+    return {
+      name: "issuer_signature",
+      weight: 30,
+      level: "POSITIVE",
+      evidence: "valid",
+      explanation:
+        "The Ed25519 issuer signature is cryptographically valid and the signing key is active.",
+    };
+  }
+  return {
+    name: "issuer_signature",
+    weight: 70,
+    level: "HARD_RED_FLAG",
+    evidence: "invalid",
+    explanation: "The issuer signature could not be verified against the company's current public key.",
+  };
+}
+
 /**
  * Evaluates all deterministic fraud, readability, duplicate LSH, payment-request,
  * and cryptographic signature signals for an uploaded or HR-issued offer.
@@ -62,49 +162,14 @@ function evaluateOfferSignals(
   settings: AppSettings,
 ): Signal[] {
   const parsed = safeParseJsonObject(offer.parsed_json);
-  const bands = lshBands(offer.simhash);
-  const candidates = appStore.findCrossAccountLshCandidates(owner.id, bands);
+  const candidates = appStore.findCrossAccountLshCandidates(owner.id, lshBands(offer.simhash));
   const issuingCompany = offer.company_id ? appStore.companies.get(offer.company_id) : undefined;
   const domain =
     typeof parsed.email_domain === "string"
       ? parsed.email_domain
       : issuingCompany?.domain ?? null;
 
-  const signals: Signal[] = [];
-
-  if (!domain) {
-    signals.push({
-      name: "domain",
-      weight: 10,
-      level: "RISK",
-      evidence: "missing",
-      explanation: "No corporate email domain was extracted from the offer.",
-    });
-  } else if (FREE_EMAILS.has(domain)) {
-    signals.push({
-      name: "domain",
-      weight: 45,
-      level: "HARD_RED_FLAG",
-      evidence: domain,
-      explanation: `A free-mail domain (${domain}) was used for a corporate offer — a strong fraud indicator.`,
-    });
-  } else if (!isTrustedDomain(domain, appStore, settings.env)) {
-    signals.push({
-      name: "domain",
-      weight: 15,
-      level: "RISK",
-      evidence: domain,
-      explanation: `The issuing domain (${domain}) is not registered in the verified company directory.`,
-    });
-  } else {
-    signals.push({
-      name: "domain",
-      weight: 10,
-      level: "POSITIVE",
-      evidence: domain,
-      explanation: "Email domain matches a registered and verified company.",
-    });
-  }
+  const signals: Signal[] = [evaluateDomainSignal(domain, appStore, settings.env)];
 
   if (domain && appStore.hasBlacklistedDomain(domain)) {
     signals.push({
@@ -128,37 +193,7 @@ function evaluateOfferSignals(
     });
   }
 
-  const exact = candidates.some((other) => other.fingerprint === offer.fingerprint);
-  const near = candidates.some(
-    (other) => hammingDistance(other.simhash, offer.simhash) <= settings.simhashDistanceThreshold,
-  );
-  if (exact) {
-    signals.push({
-      name: "duplicate",
-      weight: 40,
-      level: "RISK",
-      evidence: "exact",
-      explanation:
-        "This document's exact text was already uploaded by another account — potential offer recycling.",
-    });
-  } else if (near) {
-    signals.push({
-      name: "duplicate",
-      weight: 25,
-      level: "RISK",
-      evidence: "near",
-      explanation:
-        "A near-identical offer was found across accounts. Review differences carefully before accepting.",
-    });
-  } else {
-    signals.push({
-      name: "duplicate",
-      weight: 0,
-      level: "NEUTRAL",
-      evidence: "none",
-      explanation: "No matching or near-duplicate document found across the platform.",
-    });
-  }
+  signals.push(evaluateDuplicateSignal(offer, candidates, settings.simhashDistanceThreshold));
 
   if (parsed.payment_language) {
     signals.push({
@@ -172,35 +207,59 @@ function evaluateOfferSignals(
   }
 
   if (offer.issuer_signature) {
-    if (offer.state === "REVOKED") {
-      signals.push({
-        name: "issuer_signature",
-        weight: 70,
-        level: "HARD_RED_FLAG",
-        evidence: "revoked",
-        explanation: "The issuing company has revoked this offer — it is no longer valid.",
-      });
-    } else if (issuerSignatureValid(offer, appStore)) {
-      signals.push({
-        name: "issuer_signature",
-        weight: 30,
-        level: "POSITIVE",
-        evidence: "valid",
-        explanation:
-          "The Ed25519 issuer signature is cryptographically valid and the signing key is active.",
-      });
-    } else {
-      signals.push({
-        name: "issuer_signature",
-        weight: 70,
-        level: "HARD_RED_FLAG",
-        evidence: "invalid",
-        explanation: "The issuer signature could not be verified against the company's current public key.",
-      });
-    }
+    signals.push(evaluateSignatureSignal(offer, appStore));
   }
 
   return signals;
+}
+
+async function ingestUploadedOffer(
+  file: Express.Multer.File,
+  user: User,
+  settings: AppSettings,
+): Promise<{ offer: Offer; extractionMethod: string; ocrStatus: string }> {
+  const validated = validateUpload(file.buffer, settings.uploadMaxBytes);
+  const extracted = extractOfferText(validated.content, validated.mediaType);
+  const ocr = await runOptionalOcr(
+    validated.content,
+    validated.mediaType,
+    extracted.readableLength,
+    settings,
+  );
+  const text = ocr.status === "COMPLETED" && ocr.text ? ocr.text : extracted.text;
+  const extractionMethod = ocr.status === "COMPLETED" ? ocr.provider : extracted.method;
+  const extractionChars =
+    ocr.status === "COMPLETED" ? text.replace(/\s+/g, "").length : extracted.readableLength;
+  const fingerprint = sha256Fingerprint(text);
+  const simhash = simhash64(text);
+
+  const offer: Offer = {
+    id: crypto.randomUUID(),
+    owner_id: user.id,
+    company_id: null,
+    public_id: null,
+    filename: safeExtension(file.originalname || "upload"),
+    encrypted_blob: encryptEnvelope(validated.content, settings, Buffer.from(user.id)),
+    fingerprint,
+    simhash,
+    simhash_bands: lshBands(simhash),
+    state: "PARSED",
+    trust_level: null,
+    risk_score: null,
+    parsed_json: JSON.stringify({
+      ...parsedFields(text),
+      extraction_method: extractionMethod,
+      extraction_chars: extractionChars,
+      ocr_status: ocr.status,
+    }),
+    assessment_json: "{}",
+    issuer_signature: null,
+    issued_at: null,
+    revoked_at: null,
+    created_at: new Date(),
+  };
+
+  return { offer, extractionMethod, ocrStatus: ocr.status };
 }
 
 /**
@@ -216,57 +275,16 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
   router.post("/offers", upload.single("file"), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
-      const file = req.file;
-      if (!file) {
+      if (!req.file) {
         throw new DomainError(422, "Invalid upload", "No file was uploaded.");
       }
-      const validated = validateUpload(file.buffer, settings.uploadMaxBytes);
-      const extracted = extractOfferText(validated.content, validated.mediaType);
-      const ocr = await runOptionalOcr(
-        validated.content,
-        validated.mediaType,
-        extracted.readableLength,
-        settings,
-      );
-      const text = ocr.status === "COMPLETED" && ocr.text ? ocr.text : extracted.text;
-      const effectiveMethod = ocr.status === "COMPLETED" ? ocr.provider : extracted.method;
-      const effectiveChars =
-        ocr.status === "COMPLETED" ? text.replace(/\s+/g, "").length : extracted.readableLength;
-      const fingerprint = sha256Fingerprint(text);
-      const simhash = simhash64(text);
-      const bands = lshBands(simhash);
-      const parsed = {
-        ...parsedFields(text),
-        extraction_method: effectiveMethod,
-        extraction_chars: effectiveChars,
-        ocr_status: ocr.status,
-      };
-      const offer: Offer = {
-        id: crypto.randomUUID(),
-        owner_id: user.id,
-        company_id: null,
-        public_id: null,
-        filename: safeExtension(file.originalname || "upload"),
-        encrypted_blob: encryptEnvelope(validated.content, settings, Buffer.from(user.id)),
-        fingerprint,
-        simhash,
-        simhash_bands: bands,
-        state: "PARSED",
-        trust_level: null,
-        risk_score: null,
-        parsed_json: JSON.stringify(parsed),
-        assessment_json: "{}",
-        issuer_signature: null,
-        issued_at: null,
-        revoked_at: null,
-        created_at: new Date(),
-      };
+      const { offer, extractionMethod, ocrStatus } = await ingestUploadedOffer(req.file, user, settings);
       appStore.addOffer(offer);
       appStore.appendAudit(user.id, "offer.uploaded", {
         offer_id: offer.id,
-        fingerprint,
-        extraction_method: effectiveMethod,
-        ocr_status: ocr.status,
+        fingerprint: offer.fingerprint,
+        extraction_method: extractionMethod,
+        ocr_status: ocrStatus,
       });
       res.status(201).json({
         id: offer.id,

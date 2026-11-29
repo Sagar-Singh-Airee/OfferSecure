@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Assessment, type Offer, type OfferDetail, type Trust } from "../api";
 import { EmptyVaultIllustration } from "../components/Illustrations";
 import { Alert, LoadingSkeleton, Page, TrustBadge } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 import { formatMinor } from "../utils/format";
 
 type FilterKind = "ALL" | Trust;
@@ -19,39 +20,39 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
     queryFn: () => api<{ items: Offer[]; total?: number }>("/offers?limit=200", token),
   });
   const [selected, setSelected] = useState<OfferDetail | null>(null);
-  const [detailError, setDetailError] = useState("");
-  const [busyId, setBusyId] = useState("");
+  const { busyKey, failure: detailError, clearMessages, run } = useAsyncAction();
+  const busyId = busyKey ?? "";
   const [queryText, setQueryText] = useState("");
   const [trustFilter, setTrustFilter] = useState<FilterKind>("ALL");
   const [page, setPage] = useState(0);
 
   async function inspect(id: string): Promise<void> {
-    setDetailError("");
+    clearMessages();
     if (selected?.id === id) {
       setSelected(null);
       return;
     }
-    try {
-      const detail = await api<OfferDetail>(`/offers/${id}`, token);
-      setSelected(detail);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "Could not load offer details.");
-    }
+    await run(
+      `inspect:${id}`,
+      async () => {
+        const detail = await api<OfferDetail>(`/offers/${id}`, token);
+        setSelected(detail);
+      },
+      { fallback: "Could not load offer details." },
+    );
   }
 
   async function assessNow(id: string): Promise<void> {
-    setBusyId(id);
-    setDetailError("");
-    try {
-      await api<Assessment>(`/offers/${id}/verify`, token, { method: "POST" });
-      await cache.invalidateQueries({ queryKey: ["offers"] });
-      const detail = await api<OfferDetail>(`/offers/${id}`, token);
-      setSelected(detail);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "Could not assess offer.");
-    } finally {
-      setBusyId("");
-    }
+    await run(
+      id,
+      async () => {
+        await api<Assessment>(`/offers/${id}/verify`, token, { method: "POST" });
+        await cache.invalidateQueries({ queryKey: ["offers"] });
+        const detail = await api<OfferDetail>(`/offers/${id}`, token);
+        setSelected(detail);
+      },
+      { fallback: "Could not assess offer." },
+    );
   }
 
   const items = data.data?.items ?? [];

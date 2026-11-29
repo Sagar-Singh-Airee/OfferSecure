@@ -7,8 +7,16 @@ export function formatMinor(minor: unknown, currency = "INR"): string {
   try {
     return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(major);
   } catch {
+    // Fallback for unrecognized ISO currency codes returned by unparsed offer documents
     return `${currency} ${major.toLocaleString()}`;
   }
+}
+
+/**
+ * Extracts a safe displayable error message from an unknown thrown value.
+ */
+export function toErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
 }
 
 /**

@@ -1,30 +1,31 @@
 import { FormEvent, useState } from "react";
-import type { User } from "../api";
-import { api } from "../api";
+import { api, type User } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, CopyButton, Page } from "../components/Ui";
+import { useAsyncAction } from "../hooks/useAsyncAction";
 
+/**
+ * Candidate identity card (for receiving signed HR offers) and confirmed-blacklist sender screening tool.
+ */
 export function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX.Element {
   const [identifier, setIdentifier] = useState("");
   const [result, setResult] = useState<{ caution: boolean; message: string } | null>(null);
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busyKey, failure, run } = useAsyncAction();
+  const busy = busyKey === "lookup";
 
   async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setFailure("");
-    setBusy(true);
-    try {
-      const res = await api<{ caution: boolean; message: string }>(
-        `/blacklist?identifier=${encodeURIComponent(identifier)}`,
-        token,
-      );
-      setResult(res);
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Lookup failed.");
-    } finally {
-      setBusy(false);
-    }
+    await run(
+      "lookup",
+      async () => {
+        const res = await api<{ caution: boolean; message: string }>(
+          `/blacklist?identifier=${encodeURIComponent(identifier)}`,
+          token,
+        );
+        setResult(res);
+      },
+      { fallback: "Lookup failed." },
+    );
   }
 
   return (
