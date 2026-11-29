@@ -1,0 +1,295 @@
+import { FormEvent, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, type User } from "../api";
+import { Alert } from "../components/Ui";
+import { copy } from "../copy";
+import {
+  firebaseEnabled,
+  firebaseGoogleIdToken,
+  firebasePasswordIdToken,
+  googleSignInEnabled,
+} from "../firebase";
+import { passwordStrength } from "../utils/format";
+
+const DEMO_ACCOUNTS = [
+  { label: "Candidate (Alice)", email: "alice@example.test" },
+  { label: "HR Issuer (Acme)", email: "hr@acme.test" },
+  { label: "Verifier", email: "verifier@example.test" },
+  { label: "Moderator", email: "moderator@example.test" },
+  { label: "System Admin", email: "admin@example.test" },
+] as const;
+
+export function AuthPage({ onReady }: { onReady: (token: string, user: User) => void }): JSX.Element {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [registering, setRegistering] = useState(searchParams.get("mode") === "register");
+  const [role, setRole] = useState<"CANDIDATE" | "VERIFIER">("CANDIDATE");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const strength = useMemo(() => passwordStrength(password), [password]);
+
+  function switchMode(nextRegistering: boolean): void {
+    setRegistering(nextRegistering);
+    setMessage("");
+    setSearchParams(nextRegistering ? { mode: "register" } : {}, { replace: true });
+  }
+
+  function fillDemoAccount(demoEmail: string): void {
+    switchMode(false);
+    setEmail(demoEmail);
+    setPassword("demo-password-change-me");
+  }
+
+  async function completeFirebaseSignIn(idToken: string): Promise<void> {
+    const answer = await api<{ access_token: string }>("/auth/firebase/exchange", undefined, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
+    });
+    const user = await api<User>("/me", answer.access_token);
+    onReady(answer.access_token, user);
+  }
+
+  async function continueWithGoogle(): Promise<void> {
+    setBusy(true);
+    setMessage("");
+    try {
+      const idToken = await firebaseGoogleIdToken();
+      await completeFirebaseSignIn(idToken);
+    } catch (requestError) {
+      setMessage(
+        requestError instanceof Error ? requestError.message : "Google sign-in could not be completed.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
+    try {
+      if (firebaseEnabled) {
+        await completeFirebaseSignIn(await firebasePasswordIdToken(email, password, registering));
+      } else {
+        if (registering) {
+          await api("/auth/register", undefined, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, password, role }),
+          });
+        }
+        const signIn = await api<{ access_token: string }>("/auth/login", undefined, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const user = await api<User>("/me", signIn.access_token);
+        onReady(signIn.access_token, user);
+      }
+    } catch (requestError) {
+      setMessage(requestError instanceof Error ? requestError.message : "Unable to continue.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="auth-shell">
+      <header className="auth-topbar">
+        <Link className="brand" to="/">
+          <span className="brand-mark" aria-hidden="true">
+            O
+          </span>
+          <span className="brand-wordmark">{copy.appName}</span>
+        </Link>
+        <Link className="auth-back-link" to="/">
+          Back to overview
+        </Link>
+      </header>
+
+      <main className="auth-center" id="main-content">
+        <section className="auth-card" aria-labelledby="auth-heading">
+          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!registering}
+              className={`auth-tab ${!registering ? "is-active" : ""}`}
+              onClick={() => switchMode(false)}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={registering}
+              className={`auth-tab ${registering ? "is-active" : ""}`}
+              onClick={() => switchMode(true)}
+            >
+              Create account
+            </button>
+          </div>
+
+          <div className="auth-card-head">
+            <h1 id="auth-heading">
+              {registering ? "Create your OfferSecure workspace" : "Welcome back"}
+            </h1>
+            <p className="auth-subtitle">
+              {registering
+                ? "Inspect offer letters, verify cryptographic signatures, and share compensation on your terms."
+                : "Sign in to access your offer vault, verification reports, and Pay Passports."}
+            </p>
+          </div>
+
+          {googleSignInEnabled && (
+            <>
+              <button
+                className="secondary google-btn"
+                type="button"
+                disabled={busy}
+                onClick={() => void continueWithGoogle()}
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                  />
+                </svg>
+                Continue with Google
+              </button>
+              <div className="oauth-divider">
+                <span>or continue with email</span>
+              </div>
+            </>
+          )}
+
+          <form className="auth-form" onSubmit={submit}>
+            {registering && !firebaseEnabled && (
+              <div className="auth-field">
+                <label htmlFor="auth-role">Workspace role</label>
+                <select
+                  id="auth-role"
+                  value={role}
+                  onChange={(event) => setRole(event.target.value as "CANDIDATE" | "VERIFIER")}
+                >
+                  <option value="CANDIDATE">Candidate — inspect offers &amp; share pay</option>
+                  <option value="VERIFIER">Verifier — restricted sender checks</option>
+                </select>
+              </div>
+            )}
+
+            <div className="auth-field">
+              <label htmlFor="email">Email address</label>
+              <input
+                id="email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@company.com"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </div>
+
+            <div className="auth-field">
+              <div className="auth-label-row">
+                <label htmlFor="password">Password</label>
+                <button
+                  type="button"
+                  className="auth-visibility-btn"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              <input
+                id="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete={registering ? "new-password" : "current-password"}
+                placeholder={registering ? "Create a 12+ character passphrase" : "Enter your password"}
+                minLength={12}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              {registering && (
+                <div className="password-strength" aria-live="polite">
+                  <div className="password-strength-bars" aria-hidden="true">
+                    {[1, 2, 3, 4].map((step) => (
+                      <span
+                        key={step}
+                        className={`strength-bar ${
+                          strength.score >= step ? `strength-bar--${strength.tone}` : ""
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className={`strength-label strength-label--${strength.tone}`}>
+                    {strength.label}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <button className="auth-submit-btn" disabled={busy} type="submit">
+              {busy
+                ? "Authenticating…"
+                : registering
+                  ? "Create secure workspace"
+                  : "Sign in to workspace"}
+            </button>
+          </form>
+
+          {message && <Alert message={message} variant="error" />}
+
+          {!firebaseEnabled && (
+            <details className="auth-demo-helper">
+              <summary>Explore pre-seeded demo roles</summary>
+              <div className="auth-demo-grid">
+                {DEMO_ACCOUNTS.map((acct) => (
+                  <button
+                    key={acct.email}
+                    type="button"
+                    className="secondary auth-demo-chip"
+                    onClick={() => fillDemoAccount(acct.email)}
+                  >
+                    {acct.label}
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
+
+          <div className="auth-trust-footer">
+            <span className="auth-lock-note">
+              {firebaseEnabled
+                ? "Firebase ID token verification active"
+                : "Bcrypt hashed credentials · HttpOnly rotating refresh cookie"}
+            </span>
+            <p className="auth-role-note">
+              Privileged roles (HR Admin, Moderator, System Admin) are provisioned out-of-band.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

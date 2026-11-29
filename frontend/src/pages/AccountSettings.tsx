@@ -56,9 +56,7 @@ export function AccountSettings({
             </div>
             <div className="kv-item">
               <dt>Role</dt>
-              <dd>
-                <span className="badge badge--neutral">{user.role}</span>
-              </dd>
+              <dd>{user.role.replace("_", " ")}</dd>
             </div>
             <div className="kv-item">
               <dt>User ID (UUID)</dt>

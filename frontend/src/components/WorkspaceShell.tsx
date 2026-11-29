@@ -1,0 +1,112 @@
+import { useState, type ReactNode } from "react";
+import { NavLink, useNavigate } from "react-router-dom";
+import { api, type User } from "../api";
+import { copy } from "../copy";
+
+export function WorkspaceShell({
+  token,
+  user,
+  signOut,
+  children,
+}: {
+  token: string;
+  user: User;
+  signOut: () => void;
+  children: ReactNode;
+}): JSX.Element {
+  const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  async function logout(): Promise<void> {
+    await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+    signOut();
+    navigate("/");
+  }
+
+  const closeMenu = () => setMenuOpen(false);
+
+  return (
+    <div className="app-shell">
+      <a className="skip" href="#main-content">
+        {copy.skip}
+      </a>
+      <aside className="sidebar">
+        <div className="sidebar-top-row">
+          <NavLink className="brand brand--compact" to="/" onClick={closeMenu}>
+            <span className="brand-mark" aria-hidden="true">
+              O
+            </span>
+            <span className="brand-wordmark">{copy.appName}</span>
+          </NavLink>
+
+          <button
+            type="button"
+            className="secondary sidebar-menu-toggle"
+            aria-expanded={menuOpen}
+            aria-controls="workspace-nav"
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            {menuOpen ? "Close" : "Menu"}
+          </button>
+        </div>
+
+        <div id="workspace-nav" className={`sidebar-collapse ${menuOpen ? "is-open" : ""}`}>
+          <nav className="sidebar-nav" aria-label="Primary navigation">
+            {(user.role === "CANDIDATE" || user.role === "HR_ADMIN") && (
+              <>
+                <NavLink to="/" onClick={closeMenu}>
+                  {copy.nav.verify}
+                </NavLink>
+                <NavLink to="/offers" onClick={closeMenu}>
+                  {copy.nav.offers}
+                </NavLink>
+              </>
+            )}
+            {user.role === "CANDIDATE" && (
+              <>
+                <NavLink to="/passport" onClick={closeMenu}>
+                  {copy.nav.passport}
+                </NavLink>
+                <NavLink to="/report" onClick={closeMenu}>
+                  {copy.nav.reports}
+                </NavLink>
+                <NavLink to="/workspace" onClick={closeMenu}>
+                  {copy.nav.account}
+                </NavLink>
+              </>
+            )}
+            {user.role !== "CANDIDATE" && (
+              <NavLink to="/workspace" onClick={closeMenu}>
+                {user.role === "HR_ADMIN"
+                  ? copy.nav.issuer
+                  : user.role === "VERIFIER"
+                    ? copy.nav.verifier
+                    : copy.nav.moderation}
+              </NavLink>
+            )}
+            {user.role === "SYSTEM_ADMIN" && (
+              <NavLink to="/admin" onClick={closeMenu}>
+                System Admin
+              </NavLink>
+            )}
+            <NavLink to="/account" onClick={closeMenu}>
+              Sessions &amp; Security
+            </NavLink>
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="account-summary">
+              <strong className="account-email">{user.email}</strong>
+              <span className="account-meta">{user.role.replace("_", " ")}</span>
+            </div>
+            <button className="secondary" type="button" onClick={() => void logout()}>
+              Sign out
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {children}
+    </div>
+  );
+}

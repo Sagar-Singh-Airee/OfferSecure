@@ -1,0 +1,5 @@
+{
+  "name": "OfferSecure",
+  "description": "Consent-first recruitment-offer verification, field-scoped Pay Passport sharing, Ed25519 issuer attestation, and evidence-backed fraud reporting.",
+  "requestFramePermissions": []
+}

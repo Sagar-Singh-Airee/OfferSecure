@@ -1,0 +1,325 @@
+import crypto from "node:crypto";
+import express, { type Request, type Response } from "express";
+import multer from "multer";
+import type { AppSettings } from "../config.js";
+import { encrypt } from "../crypto.js";
+import {
+  assess,
+  DomainError,
+  extractOfferText,
+  hammingDistance,
+  lshBands,
+  parsedFields,
+  safeExtension,
+  sha256Fingerprint,
+  simhash64,
+  validateUpload,
+  type Signal,
+  type TrustLevel,
+} from "../domain.js";
+import { authenticate, getOwnedOffer, issuerSignatureValid, requireRoles } from "../http.js";
+import type { AppStore, Offer } from "../store.js";
+import { paginationQuerySchema, parseWithSchema, uuidSchema } from "../validation.js";
+
+const FREE_EMAILS = new Set([
+  "gmail.com",
+  "yahoo.com",
+  "outlook.com",
+  "hotmail.com",
+  "yahoo.in",
+  "icloud.com",
+  "protonmail.com",
+  "rediffmail.com",
+]);
+
+const KNOWN_DOMAINS = new Set(["acme.com", "globex.com", "megabank.com", "acme.test"]);
+
+export function createOffersRouter(settings: AppSettings, appStore: AppStore): express.Router {
+  const router = express.Router();
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: settings.uploadMaxBytes + 1 },
+  });
+
+  router.post("/offers", upload.single("file"), (req: Request, res: Response) => {
+    const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+    const file = req.file;
+    if (!file) {
+      throw new DomainError(422, "Invalid upload", "No file was uploaded.");
+    }
+    const validated = validateUpload(file.buffer, settings.uploadMaxBytes);
+    const extracted = extractOfferText(validated.content, validated.mediaType);
+    const text = extracted.text;
+    const fingerprint = sha256Fingerprint(text);
+    const simhash = simhash64(text);
+    const bands = lshBands(simhash);
+    const parsed = {
+      ...parsedFields(text),
+      extraction_method: extracted.method,
+      extraction_chars: extracted.readableLength,
+    };
+    const offer: Offer = {
+      id: crypto.randomUUID(),
+      owner_id: user.id,
+      company_id: null,
+      public_id: null,
+      filename: safeExtension(file.originalname || "upload"),
+      encrypted_blob: encrypt(validated.content, settings.masterKeyBytes, Buffer.from(user.id)),
+      fingerprint,
+      simhash,
+      simhash_bands: bands,
+      state: "PARSED",
+      trust_level: null,
+      risk_score: null,
+      parsed_json: JSON.stringify(parsed),
+      assessment_json: "{}",
+      issuer_signature: null,
+      issued_at: null,
+      revoked_at: null,
+      created_at: new Date(),
+    };
+    appStore.addOffer(offer);
+    appStore.appendAudit(user.id, "offer.uploaded", {
+      offer_id: offer.id,
+      fingerprint,
+      extraction_method: extracted.method,
+    });
+    res.status(201).json({
+      id: offer.id,
+      state: offer.state,
+      message: "Parsed. Run risk assessment to continue.",
+    });
+  });
+
+  router.get("/offers", (req: Request, res: Response) => {
+    const user = authenticate(req, settings, appStore);
+    const { limit, offset } = parseWithSchema(paginationQuerySchema, req.query);
+    const allOwned = appStore.listOffersForOwner(user.id);
+    const items = allOwned.slice(offset, offset + limit).map((item) => ({
+      id: item.id,
+      filename: item.filename,
+      public_id: item.public_id,
+      state: item.state,
+      trust_level: item.trust_level,
+      risk_score: item.risk_score,
+      created_at: item.created_at.toISOString(),
+    }));
+    res.json({ items, total: allOwned.length, limit, offset });
+  });
+
+  router.get("/offers/:offerId", (req: Request, res: Response) => {
+    const user = authenticate(req, settings, appStore);
+    const offerId = parseWithSchema(uuidSchema, req.params.offerId);
+    const offer = getOwnedOffer(offerId, user, appStore);
+    res.json({
+      id: offer.id,
+      filename: offer.filename,
+      public_id: offer.public_id,
+      state: offer.state,
+      trust_level: offer.trust_level,
+      risk_score: offer.risk_score,
+      created_at: offer.created_at.toISOString(),
+      parsed: JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>,
+    });
+  });
+
+  router.post("/offers/:offerId/verify", (req: Request, res: Response) => {
+    const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+    const offerId = parseWithSchema(uuidSchema, req.params.offerId);
+    const offer = getOwnedOffer(offerId, user, appStore);
+    const parsed = JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>;
+    const bands = lshBands(offer.simhash);
+    const candidates = appStore.findCrossAccountLshCandidates(user.id, bands);
+
+    const signals: Signal[] = [];
+    const domain = typeof parsed.email_domain === "string" ? parsed.email_domain : null;
+    const registeredCo = domain ? appStore.findCompanyByDomain(domain) : undefined;
+    if (!domain) {
+      signals.push({
+        name: "domain",
+        weight: 10,
+        level: "RISK",
+        evidence: "missing",
+        explanation: "No corporate email domain was extracted from the offer.",
+      });
+    } else if (FREE_EMAILS.has(domain)) {
+      signals.push({
+        name: "domain",
+        weight: 45,
+        level: "HARD_RED_FLAG",
+        evidence: domain,
+        explanation: `A free-mail domain (${domain}) was used for a corporate offer — a strong fraud indicator.`,
+      });
+    } else if (!KNOWN_DOMAINS.has(domain) && !(registeredCo && registeredCo.domain_verified && !registeredCo.key_revoked)) {
+      signals.push({
+        name: "domain",
+        weight: 15,
+        level: "RISK",
+        evidence: domain,
+        explanation: `The issuing domain (${domain}) is not registered in the verified company directory.`,
+      });
+    } else {
+      signals.push({
+        name: "domain",
+        weight: 10,
+        level: "POSITIVE",
+        evidence: domain,
+        explanation: "Email domain matches a registered and verified company.",
+      });
+    }
+
+    if (domain && appStore.hasBlacklistedDomain(domain)) {
+      signals.push({
+        name: "blacklist",
+        weight: 75,
+        level: "HARD_RED_FLAG",
+        evidence: domain,
+        explanation: `The sender domain (${domain}) is associated with a confirmed blacklisted fraud report.`,
+      });
+    }
+
+    if (typeof parsed.extraction_chars === "number" && parsed.extraction_chars < 20 && !offer.issuer_signature) {
+      signals.push({
+        name: "document_readability",
+        weight: 15,
+        level: "RISK",
+        evidence: String(parsed.extraction_chars),
+        explanation:
+          "Little or no machine-readable text could be extracted; upload a text-selectable PDF for full verification.",
+      });
+    }
+
+    const exact = candidates.some((other) => other.fingerprint === offer.fingerprint);
+    const near = candidates.some(
+      (other) => hammingDistance(other.simhash, offer.simhash) <= settings.simhashDistanceThreshold,
+    );
+    if (exact) {
+      signals.push({
+        name: "duplicate",
+        weight: 40,
+        level: "RISK",
+        evidence: "exact",
+        explanation:
+          "This document's exact text was already uploaded by another account — potential offer recycling.",
+      });
+    } else if (near) {
+      signals.push({
+        name: "duplicate",
+        weight: 25,
+        level: "RISK",
+        evidence: "near",
+        explanation:
+          "A near-identical offer was found across accounts. Review differences carefully before accepting.",
+      });
+    } else {
+      signals.push({
+        name: "duplicate",
+        weight: 0,
+        level: "NEUTRAL",
+        evidence: "none",
+        explanation: "No matching or near-duplicate document found across the platform.",
+      });
+    }
+
+    if (parsed.payment_language) {
+      signals.push({
+        name: "payment_request",
+        weight: 70,
+        level: "HARD_RED_FLAG",
+        evidence: "matched",
+        explanation:
+          "This offer demands an upfront payment, deposit, or fee — the defining indicator of an employment scam.",
+      });
+    }
+
+    if (offer.issuer_signature) {
+      if (offer.state === "REVOKED") {
+        signals.push({
+          name: "issuer_signature",
+          weight: 70,
+          level: "HARD_RED_FLAG",
+          evidence: "revoked",
+          explanation: "The issuing company has revoked this offer — it is no longer valid.",
+        });
+      } else if (issuerSignatureValid(offer, appStore)) {
+        signals.push({
+          name: "issuer_signature",
+          weight: 30,
+          level: "POSITIVE",
+          evidence: "valid",
+          explanation:
+            "The Ed25519 issuer signature is cryptographically valid and the signing key is active.",
+        });
+      } else {
+        signals.push({
+          name: "issuer_signature",
+          weight: 70,
+          level: "HARD_RED_FLAG",
+          evidence: "invalid",
+          explanation: "The issuer signature could not be verified against the company's current public key.",
+        });
+      }
+    }
+
+    const result = assess(signals);
+    offer.risk_score = result.risk_score;
+    offer.trust_level = result.trust_level;
+    offer.assessment_json = JSON.stringify({
+      reasons: result.reasons,
+      signals: signals.map((s) => ({ name: s.name, level: s.level, evidence: s.evidence })),
+    });
+    if (offer.state !== "REVOKED") {
+      offer.state = result.trust_level === "RED" ? "FLAGGED" : "VERIFIED";
+    }
+    appStore.saveOffer(offer);
+    appStore.appendAudit(user.id, "offer.verified", {
+      offer_id: offer.id,
+      risk_score: String(result.risk_score),
+    });
+    res.json({
+      label: "Risk assessment",
+      risk_score: result.risk_score,
+      trust_level: result.trust_level,
+      reasons: result.reasons,
+      limit: "Signals are assistive; a signature proves issuance, not employer intent.",
+    });
+  });
+
+  router.get("/offers/:offerId/signals", (req: Request, res: Response) => {
+    const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+    const offerId = parseWithSchema(uuidSchema, req.params.offerId);
+    const offer = getOwnedOffer(offerId, user, appStore);
+    const stored = JSON.parse(offer.assessment_json || "{}") as {
+      signals?: Array<{ name: string; level: string; evidence: string }>;
+      reasons?: string[];
+    };
+    if (offer.trust_level === null || !stored.signals) {
+      throw new DomainError(409, "Assessment not ready", "Run /verify first to generate a risk assessment.");
+    }
+    res.json({
+      risk_score: offer.risk_score,
+      trust_level: offer.trust_level,
+      signals: stored.signals ?? [],
+      reasons: stored.reasons ?? [],
+    });
+  });
+
+  router.post("/offers/:offerId/ai-explanation", (req: Request, res: Response) => {
+    const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+    const offerId = parseWithSchema(uuidSchema, req.params.offerId);
+    const offer = getOwnedOffer(offerId, user, appStore);
+    const stored = JSON.parse(offer.assessment_json || "{}") as { reasons?: string[] };
+    const reasons = stored.reasons ?? [];
+    const trustLevel: TrustLevel = offer.trust_level ?? "YELLOW";
+    const riskScore = offer.risk_score ?? 0;
+    const reason = reasons[0] ?? "No material risk signals were recorded.";
+    res.json({
+      summary: `This offer is marked ${trustLevel} with a risk score of ${riskScore}/100. Review: ${reason}`,
+      provider: "local deterministic explainer",
+      mode: "local deterministic explainer",
+      disclaimer: "AI explanation is assistive only. It cannot verify an offer or make a fraud decision.",
+    });
+  });
+
+  return router;
+}

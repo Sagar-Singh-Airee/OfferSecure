@@ -1,9 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type CompanyProfile, type IssuedOffer } from "../api";
+import { api, apiUrl, type CompanyProfile, type IssuedOffer } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
-
-const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
@@ -72,6 +70,25 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
       await cache.invalidateQueries({ queryKey: ["issuer-company"] });
     } catch (err) {
       setFailure(err instanceof Error ? err.message : "Domain verification failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rotateKey(): Promise<void> {
+    setBusy("rotate-key");
+    setNotice("");
+    setFailure("");
+    try {
+      const res = await api<{ key_version: number }>("/issuer/company/rotate-key", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revoke_previous: false }),
+      });
+      setNotice(`Rotated company Ed25519 signing key to version v${res.key_version}.`);
+      await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "Could not rotate key.");
     } finally {
       setBusy(null);
     }
@@ -243,7 +260,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
                 <dt>Signing Key</dt>
                 <dd>
                   <span className={`badge ${company.key_revoked ? "badge--red" : "badge--green"}`}>
-                    {company.key_revoked ? "Revoked" : "Active Ed25519"}
+                    {company.key_revoked ? "Revoked" : `Active Ed25519 (v${company.key_version ?? 1})`}
                   </span>
                 </dd>
               </div>
@@ -281,6 +298,14 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
 
             {!company.key_revoked && (
               <div className="action-row">
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={busy === "rotate-key"}
+                  onClick={() => void rotateKey()}
+                >
+                  {busy === "rotate-key" ? "Rotating…" : "Rotate signing key"}
+                </button>
                 <button
                   className="secondary"
                   type="button"

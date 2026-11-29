@@ -11,3 +11,4 @@ frontend/dist/
 frontend/.env
 frontend/.env.local
 firebase-admin-service-account*.json
+.data/

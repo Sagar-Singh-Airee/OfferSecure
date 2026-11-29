@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode, useState } from "react";
-import type { Trust } from "../api";
+import type { SignalLevel, Trust } from "../api";
 import { copy } from "../copy";
 
 export class ErrorBoundary extends Component<
@@ -61,16 +61,21 @@ export function Alert({
 }): JSX.Element {
   const cls =
     variant === "error" ? "alert alert--error" : variant === "ok" ? "alert alert--ok" : "alert";
+  const prefix = variant === "error" ? "Action needed:" : variant === "ok" ? "Confirmed:" : "Note:";
   return (
     <p className={cls} role={variant === "error" ? "alert" : "status"}>
-      {message}
+      <span className="alert__prefix">{prefix}</span> {message}
     </p>
   );
 }
 
 export function TrustBadge({ value }: { value: Trust | null }): JSX.Element {
   if (!value) {
-    return <span className="badge badge--neutral">○ Pending review</span>;
+    return (
+      <span className="badge badge--neutral">
+        <span aria-hidden="true">○</span> Pending review
+      </span>
+    );
   }
   const data: Record<Trust, [string, string]> = {
     GREEN: ["✓", "Verified"],
@@ -85,10 +90,30 @@ export function TrustBadge({ value }: { value: Trust | null }): JSX.Element {
   );
 }
 
+export function signalStatusMeta(level: SignalLevel): { cls: string; text: string } {
+  switch (level) {
+    case "HARD_RED_FLAG":
+      return { cls: "badge badge--red", text: "Critical flag" };
+    case "RISK":
+      return { cls: "badge badge--yellow", text: "Risk signal" };
+    case "POSITIVE":
+      return { cls: "badge badge--green", text: "Verified" };
+    default:
+      return { cls: "badge badge--neutral", text: "Clear" };
+  }
+}
+
 export function RiskMeter({ score, trust }: { score: number; trust: Trust }): JSX.Element {
   const clamped = Math.max(0, Math.min(100, score));
   return (
-    <div className="meter" aria-label={`Risk score ${clamped} out of 100`}>
+    <div
+      className="meter"
+      role="progressbar"
+      aria-valuenow={clamped}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={`Risk score ${clamped} out of 100`}
+    >
       <div
         className={`meter__fill meter__fill--${trust.toLowerCase()}`}
         style={{ width: `${clamped}%` }}
@@ -112,7 +137,7 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
 
   return (
     <button className="secondary" type="button" onClick={handleCopy}>
-      {copied ? "Copied to clipboard" : label}
+      {copied ? "Copied" : label}
     </button>
   );
 }

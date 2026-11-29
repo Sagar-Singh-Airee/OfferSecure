@@ -1,0 +1,221 @@
+import crypto from "node:crypto";
+import type { Request, Response } from "express";
+import type { AppSettings } from "./config.js";
+import { decodeAccessToken, issueAccessToken, randomToken, tokenHash, verifyEd25519 } from "./crypto.js";
+import { DomainError, type Role } from "./domain.js";
+import type { AppStore, Company, FraudReport, Offer, User } from "./store.js";
+
+export class RollingWindowRateLimiter {
+  private hits = new Map<string, number[]>();
+  private callCount = 0;
+
+  allow(key: string, limit: number): boolean {
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const timestamps = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
+    this.callCount += 1;
+    if (this.callCount % 500 === 0) {
+      this.prune(cutoff);
+    }
+    if (timestamps.length >= limit) {
+      this.hits.set(key, timestamps);
+      return false;
+    }
+    timestamps.push(now);
+    this.hits.set(key, timestamps);
+    return true;
+  }
+
+  private prune(cutoff: number): void {
+    for (const [k, list] of this.hits.entries()) {
+      const active = list.filter((t) => t > cutoff);
+      if (active.length === 0) {
+        this.hits.delete(k);
+      } else {
+        this.hits.set(k, active);
+      }
+    }
+  }
+}
+
+export function sendProblem(res: Response, status: number, title: string, detail: string): void {
+  res.status(status).type("application/problem+json").json({
+    type: "about:blank",
+    title,
+    status,
+    detail,
+  });
+}
+
+export function resolveCookieSecure(req: Request, settings: AppSettings): boolean {
+  const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+  return settings.cookieSecureOverride !== null ? settings.cookieSecureOverride : isHttps;
+}
+
+export function setRefreshCookie(req: Request, res: Response, refreshToken: string, settings: AppSettings): void {
+  const secure = resolveCookieSecure(req, settings);
+  res.cookie("refresh_token", refreshToken, {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? "none" : "lax",
+    maxAge: settings.refreshTokenDays * 86_400 * 1000,
+    path: "/auth",
+  });
+}
+
+export function clearRefreshCookie(req: Request, res: Response, settings: AppSettings): void {
+  const secure = resolveCookieSecure(req, settings);
+  res.clearCookie("refresh_token", {
+    path: "/auth",
+    httpOnly: true,
+    secure,
+    sameSite: secure ? "none" : "lax",
+  });
+}
+
+export function createSession(
+  user: User,
+  settings: AppSettings,
+  appStore: AppStore,
+): { accessToken: string; refreshToken: string } {
+  const now = new Date();
+  const refreshToken = randomToken(32);
+  const id = crypto.randomUUID();
+  appStore.addRefreshSession({
+    id,
+    user_id: user.id,
+    token_hash: tokenHash(refreshToken),
+    expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
+    revoked_at: null,
+    created_at: now,
+  });
+  return {
+    accessToken: issueAccessToken(user.id, user.role, settings),
+    refreshToken,
+  };
+}
+
+export function authenticate(req: Request, settings: AppSettings, appStore: AppStore): User {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
+    throw new DomainError(401, "Authentication required", "A valid access token is required.");
+  }
+  const token = authHeader.slice(7).trim();
+  let claims: { sub: string; role: string };
+  try {
+    claims = decodeAccessToken(token, settings);
+  } catch {
+    throw new DomainError(401, "Authentication required", "A valid access token is required.");
+  }
+  const user = appStore.users.get(claims.sub);
+  if (!user) {
+    throw new DomainError(401, "Authentication required", "A valid access token is required.");
+  }
+  return user;
+}
+
+export function requireRoles(req: Request, settings: AppSettings, appStore: AppStore, ...roles: Role[]): User {
+  const user = authenticate(req, settings, appStore);
+  if (!roles.includes(user.role)) {
+    throw new DomainError(403, "Forbidden", "You do not have permission to perform this action.");
+  }
+  return user;
+}
+
+export function getOwnedOffer(offerId: string, owner: User, appStore: AppStore): Offer {
+  const offer = appStore.offers.get(offerId);
+  if (!offer || offer.owner_id !== owner.id) {
+    throw new DomainError(404, "Not found", "Resource not found.");
+  }
+  return offer;
+}
+
+export function canonicalOfferPayload(offer: Offer): Buffer {
+  const parsed = JSON.parse(offer.parsed_json || "{}") as Record<string, unknown>;
+  const sortKeys = (obj: unknown): unknown => {
+    if (Array.isArray(obj)) return obj.map(sortKeys);
+    if (obj && typeof obj === "object") {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(obj as Record<string, unknown>).sort()) {
+        sorted[key] = sortKeys((obj as Record<string, unknown>)[key]);
+      }
+      return sorted;
+    }
+    return obj;
+  };
+  return Buffer.from(
+    JSON.stringify(
+      sortKeys({
+        company_id: offer.company_id,
+        offer_id: offer.id,
+        parsed,
+        public_id: offer.public_id,
+      }),
+    ),
+    "utf8",
+  );
+}
+
+export function issuerSignatureValid(offer: Offer, appStore: AppStore): boolean {
+  if (!offer.company_id || !offer.issuer_signature) return false;
+  const company = appStore.companies.get(offer.company_id);
+  if (!company || company.key_revoked) return false;
+  const payload = canonicalOfferPayload(offer);
+  const currentVersion = company.key_version ?? 1;
+  const offerVersion = offer.key_version ?? currentVersion;
+  if (offerVersion === currentVersion) {
+    return verifyEd25519(company.public_key, payload, offer.issuer_signature);
+  }
+  const archived = company.previous_public_keys?.find((k) => k.version === offerVersion);
+  if (archived && !archived.revoked) {
+    return verifyEd25519(archived.public_key, payload, offer.issuer_signature);
+  }
+  return verifyEd25519(company.public_key, payload, offer.issuer_signature);
+}
+
+export function assertModerator(moderator: User, report: FraudReport): void {
+  if (!["MODERATOR", "SYSTEM_ADMIN"].includes(moderator.role) || moderator.id === report.reporter_id) {
+    throw new DomainError(403, "Forbidden", "An independent moderator is required.");
+  }
+}
+
+export function hasCorroboration(report: FraudReport, appStore: AppStore): boolean {
+  const reporters = new Set<string>();
+  for (const r of appStore.findReportsByIdentifierHash(report.identifier_hash)) {
+    reporters.add(r.reporter_id);
+  }
+  return reporters.size >= 2;
+}
+
+export function noticeElapsed(report: FraudReport, settings: AppSettings): boolean {
+  if (!report.notice_sent_at) return false;
+  const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * 86_400 * 1000;
+  return deadline <= Date.now();
+}
+
+export function getIssuedOfferForArtifact(
+  user: User,
+  offerId: string,
+  appStore: AppStore,
+): { offer: Offer; company: Company } {
+  const offer = appStore.offers.get(offerId);
+  if (!offer || !offer.company_id || !offer.public_id) {
+    throw new DomainError(404, "Not found", "Resource not found.");
+  }
+  const isOwner = offer.owner_id === user.id;
+  const isTenantHr = user.role === "HR_ADMIN" && user.company_id === offer.company_id;
+  if (!isOwner && !isTenantHr) {
+    throw new DomainError(404, "Not found", "Resource not found.");
+  }
+  const company = appStore.companies.get(offer.company_id);
+  if (!company) {
+    throw new DomainError(404, "Not found", "Resource not found.");
+  }
+  return { offer, company };
+}
+
+export function requestOrigin(req: Request): string {
+  const proto = (req.headers["x-forwarded-proto"] as string | undefined) || req.protocol || "http";
+  const host = req.headers.host || "localhost:3000";
+  return `${proto}://${host}`;
+}

@@ -140,16 +140,15 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
                 >
                   <div>
                     <strong>{item.category}</strong>
-                    <div className="muted mono">
-                      {item.id.slice(0, 8)}… · sha256:{item.evidence_hash.slice(0, 10)}…
+                    <div className="meta-inline mono">
+                      <span>{item.id.slice(0, 8)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>sha256:{item.evidence_hash.slice(0, 10)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.evidence_verified ? "Evidence verified" : "Unverified"}</span>
                     </div>
                   </div>
-                  <div className="row-actions">
-                    <span className={`badge ${item.evidence_verified ? "badge--green" : "badge--neutral"}`}>
-                      {item.evidence_verified ? "Evidence verified" : "Unverified"}
-                    </span>
-                    <span className="badge badge--yellow">{item.status}</span>
-                  </div>
+                  <span className="badge badge--yellow">{item.status}</span>
                 </button>
               ))}
             </div>

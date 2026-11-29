@@ -1,7 +1,10 @@
-FROM python:3.12-slim
+FROM node:22-alpine
 WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY backend ./backend
-RUN pip install --no-cache-dir .
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--app-dir", "backend", "--host", "0.0.0.0", "--port", "8000"]
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+EXPOSE 3000
+ENV NODE_ENV=production
+ENV PORT=3000
+CMD ["npm", "run", "start"]

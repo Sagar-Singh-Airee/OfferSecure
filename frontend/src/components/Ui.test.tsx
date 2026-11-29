@@ -11,16 +11,23 @@ describe("Ui components", () => {
     expect(renderToStaticMarkup(<TrustBadge value="RED" />)).toContain("High risk");
   });
 
-  it("clamps RiskMeter score and sets aria-label", () => {
+  it("clamps RiskMeter score and sets ARIA progressbar attributes", () => {
     const html = renderToStaticMarkup(<RiskMeter score={135} trust="RED" />);
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="100"');
     expect(html).toContain('aria-label="Risk score 100 out of 100"');
     expect(html).toContain("meter__fill--red");
     expect(html).toContain("width:100%");
   });
 
   it("uses role=alert for error Alert and role=status for info/ok", () => {
-    expect(renderToStaticMarkup(<Alert message="Failed" variant="error" />)).toContain('role="alert"');
-    expect(renderToStaticMarkup(<Alert message="Saved" variant="ok" />)).toContain('role="status"');
+    const errHtml = renderToStaticMarkup(<Alert message="Failed" variant="error" />);
+    expect(errHtml).toContain('role="alert"');
+    expect(errHtml).toContain("Action needed:");
+
+    const okHtml = renderToStaticMarkup(<Alert message="Saved" variant="ok" />);
+    expect(okHtml).toContain('role="status"');
+    expect(okHtml).toContain("Confirmed:");
   });
 
   it("renders LoadingSkeleton with status role and requested card count", () => {

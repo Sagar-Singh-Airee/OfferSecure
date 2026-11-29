@@ -1,1 +1,0 @@
-"""Replaceable I/O adapters."""

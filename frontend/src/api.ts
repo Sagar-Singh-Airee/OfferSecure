@@ -85,6 +85,7 @@ export type CompanyProfile = {
   domain: string;
   domain_verified: boolean;
   key_revoked: boolean;
+  key_version?: number;
   dns_txt_host: string;
   dns_txt_record: string;
   created_at: string;
@@ -134,10 +135,13 @@ export type AdminCompany = {
 
 export type ApiError = Error & { status?: number };
 
-// In development (Vite proxy active) VITE_API_BASE_URL is not set, so the
-// empty string keeps every fetch on the same origin — no CORS, no cookie issues.
-// In production Docker builds the build-arg sets this to the real API origin.
-const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "";
+// Always use same-origin relative paths unless an external API origin is explicitly set.
+// Ignore stale localhost:8000 defaults from legacy Python dev configs.
+const rawApiUrl = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/$/, "");
+export const apiUrl =
+  rawApiUrl === "" || rawApiUrl === "http://localhost:8000" || rawApiUrl === "http://127.0.0.1:8000"
+    ? ""
+    : rawApiUrl;
 
 function errorFor(response: Response, detail?: string): ApiError {
   const error = new Error(detail ?? "Something went wrong. Please try again.") as ApiError;

@@ -95,7 +95,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
     <Page
       title="System administration"
       subtitle="Manage user roles, monitor registered issuing companies, and verify the tamper-evident audit hash chain."
-      eyebrow="SYSTEM_ADMIN"
+      eyebrow="System Governance"
     >
       {notice && <Alert variant="ok" message={notice} />}
       {failure && <Alert variant="error" message={failure} />}
@@ -208,15 +208,15 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
                 <div className="list-row" key={c.id}>
                   <div>
                     <strong>{c.name}</strong>
-                    <div className="muted">{c.domain}</div>
+                    <div className="meta-inline">
+                      <span>{c.domain}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{c.domain_verified ? "Domain verified" : "Pending DNS"}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{c.key_revoked ? "Key revoked" : "Key active"}</span>
+                    </div>
                   </div>
                   <div className="row-actions">
-                    <span className={`badge ${c.domain_verified ? "badge--green" : "badge--yellow"}`}>
-                      {c.domain_verified ? "Domain verified" : "Unverified"}
-                    </span>
-                    <span className={`badge ${c.key_revoked ? "badge--red" : "badge--neutral"}`}>
-                      {c.key_revoked ? "Key revoked" : "Key active"}
-                    </span>
                     {!c.key_revoked && (
                       <button
                         className="secondary"

@@ -3,14 +3,13 @@ import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
+  apiUrl,
   type Assessment,
   type OfferDetail,
   type Signal,
   type SignalsResponse,
 } from "../api";
 import { Alert, LoadingSkeleton, Page, RiskMeter, TrustBadge } from "../components/Ui";
-
-const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 function formatMinor(minor: unknown, currency = "INR"): string {
   if (typeof minor !== "number") return String(minor ?? "—");

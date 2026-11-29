@@ -1,0 +1,237 @@
+import crypto from "node:crypto";
+import express, { type NextFunction, type Request, type Response } from "express";
+import type { AppSettings } from "../config.js";
+import {
+  hashPassword,
+  issueAccessToken,
+  randomToken,
+  tokenHash,
+  verifyPassword,
+} from "../crypto.js";
+import { DomainError } from "../domain.js";
+import {
+  authenticate,
+  clearRefreshCookie,
+  createSession,
+  setRefreshCookie,
+} from "../http.js";
+import type { AppStore, User } from "../store.js";
+import {
+  firebaseExchangeSchema,
+  loginSchema,
+  parseWithSchema,
+  registerSchema,
+  uuidSchema,
+} from "../validation.js";
+
+export function createAuthRouter(settings: AppSettings, appStore: AppStore): express.Router {
+  const router = express.Router();
+
+  router.get("/health", (_req: Request, res: Response) => {
+    res.json({ status: "ok" });
+  });
+
+  router.post("/auth/register", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = parseWithSchema(registerSchema, req.body ?? {});
+      if (parsed.role !== "CANDIDATE" && parsed.role !== "VERIFIER") {
+        throw new DomainError(403, "Registration restricted", "This role must be provisioned by an administrator.");
+      }
+      const normEmail = parsed.email.trim().toLowerCase();
+      if (appStore.findUserByEmail(normEmail)) {
+        throw new DomainError(409, "Registration failed", "An account could not be created with those details.");
+      }
+      const user: User = {
+        id: crypto.randomUUID(),
+        email: normEmail,
+        firebase_uid: null,
+        password_hash: await hashPassword(parsed.password),
+        role: parsed.role,
+        company_id: null,
+        failed_logins: 0,
+        locked_until: null,
+        created_at: new Date(),
+      };
+      appStore.addUser(user);
+      appStore.appendAudit(user.id, "account.registered", { user_id_hash: user.id });
+      res.status(201).json({ id: user.id, role: user.role });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/auth/login", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = loginSchema.safeParse(req.body ?? {});
+      if (!result.success) {
+        throw new DomainError(401, "Authentication failed", "Invalid email or password.");
+      }
+      const { email, password } = result.data;
+      const user = appStore.findUserByEmail(email);
+      const now = new Date();
+      const locked = Boolean(user?.locked_until && user.locked_until > now);
+      const passwordOk = user && !locked ? await verifyPassword(user.password_hash, password) : false;
+
+      if (!user || locked || !passwordOk) {
+        if (user) {
+          user.failed_logins += 1;
+          if (user.failed_logins >= 5) {
+            const mins = Math.min(30, 2 ** (user.failed_logins - 5));
+            user.locked_until = new Date(now.getTime() + mins * 60_000);
+          }
+          appStore.saveUser(user);
+        }
+        throw new DomainError(401, "Authentication failed", "Invalid email or password.");
+      }
+      user.failed_logins = 0;
+      user.locked_until = null;
+      appStore.saveUser(user);
+      appStore.appendAudit(user.id, "auth.login", { user_id_hash: user.id });
+      const { accessToken, refreshToken } = createSession(user, settings, appStore);
+      setRefreshCookie(req, res, refreshToken, settings);
+      res.json({ access_token: accessToken, token_type: "bearer" });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/auth/firebase/exchange", async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!settings.firebaseAuthEnabled || !settings.firebaseProjectId) {
+        throw new DomainError(503, "Firebase disabled", "Firebase authentication is not enabled on this server.");
+      }
+      const { id_token: idToken } = parseWithSchema(firebaseExchangeSchema, req.body ?? {});
+      const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      if (!resp.ok) {
+        throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
+      }
+      const claims = (await resp.json()) as {
+        sub?: string;
+        email?: string;
+        email_verified?: string | boolean;
+        aud?: string;
+        exp?: string | number;
+      };
+      const expSeconds = claims.exp !== undefined ? Number(claims.exp) : null;
+      const emailVerified = claims.email_verified === true || claims.email_verified === "true";
+      if (
+        !claims.sub ||
+        !claims.email ||
+        !emailVerified ||
+        claims.aud !== settings.firebaseProjectId ||
+        (expSeconds !== null && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now())
+      ) {
+        throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
+      }
+      const email = claims.email.trim().toLowerCase();
+      let user = appStore.findUserByFirebaseUid(claims.sub);
+      if (!user) {
+        user = appStore.findUserByEmail(email);
+        if (user && user.firebase_uid && user.firebase_uid !== claims.sub) {
+          throw new DomainError(409, "Account conflict", "This email is already linked to another sign-in method.");
+        }
+      }
+      if (!user) {
+        user = {
+          id: crypto.randomUUID(),
+          email,
+          firebase_uid: claims.sub,
+          password_hash: await hashPassword(randomToken(24)),
+          role: "CANDIDATE",
+          company_id: null,
+          failed_logins: 0,
+          locked_until: null,
+          created_at: new Date(),
+        };
+        appStore.addUser(user);
+        appStore.appendAudit(user.id, "account.firebase_registered", { user_id_hash: user.id });
+      } else if (!user.firebase_uid) {
+        appStore.linkFirebaseUid(user, claims.sub);
+      }
+      appStore.appendAudit(user.id, "auth.firebase_login", { user_id_hash: user.id });
+      const { accessToken, refreshToken } = createSession(user, settings, appStore);
+      setRefreshCookie(req, res, refreshToken, settings);
+      res.json({ access_token: accessToken, token_type: "bearer" });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/auth/refresh", (req: Request, res: Response) => {
+    const refreshToken = req.cookies?.refresh_token as string | undefined;
+    if (!refreshToken) {
+      throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
+    }
+    const record = appStore.findRefreshByHash(tokenHash(refreshToken));
+    const now = new Date();
+    if (!record || record.revoked_at || record.expires_at <= now) {
+      throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
+    }
+    const user = appStore.users.get(record.user_id);
+    if (!user) {
+      throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
+    }
+    record.revoked_at = now;
+    appStore.saveSession(record);
+    const newToken = randomToken(32);
+    const nextId = crypto.randomUUID();
+    appStore.addRefreshSession({
+      id: nextId,
+      user_id: user.id,
+      token_hash: tokenHash(newToken),
+      expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
+      revoked_at: null,
+      created_at: now,
+    });
+    appStore.appendAudit(user.id, "auth.refreshed", { user_id_hash: user.id });
+    setRefreshCookie(req, res, newToken, settings);
+    res.json({ access_token: issueAccessToken(user.id, user.role, settings), token_type: "bearer" });
+  });
+
+  router.post("/auth/logout", (req: Request, res: Response) => {
+    const refreshToken = req.cookies?.refresh_token as string | undefined;
+    if (refreshToken) {
+      const record = appStore.findRefreshByHash(tokenHash(refreshToken));
+      if (record && !record.revoked_at) {
+        record.revoked_at = new Date();
+        appStore.saveSession(record);
+      }
+    }
+    clearRefreshCookie(req, res, settings);
+    res.status(204).end();
+  });
+
+  router.get("/me", (req: Request, res: Response) => {
+    const user = authenticate(req, settings, appStore);
+    res.json({ id: user.id, email: user.email, role: user.role });
+  });
+
+  router.get("/me/sessions", (req: Request, res: Response) => {
+    const user = authenticate(req, settings, appStore);
+    const items = appStore.listRefreshSessionsForUser(user.id).map((row) => ({
+      id: row.id,
+      created_at: row.created_at.toISOString(),
+      expires_at: row.expires_at.toISOString(),
+      revoked_at: row.revoked_at ? row.revoked_at.toISOString() : null,
+      active: row.revoked_at === null,
+      revoked: row.revoked_at !== null,
+    }));
+    res.json({ items });
+  });
+
+  router.delete("/me/sessions/:sessionId", (req: Request, res: Response) => {
+    const user = authenticate(req, settings, appStore);
+    const sessionId = parseWithSchema(uuidSchema, req.params.sessionId);
+    const row = appStore.refreshSessions.get(sessionId);
+    if (!row || row.user_id !== user.id) {
+      throw new DomainError(404, "Not found", "Resource not found.");
+    }
+    if (row.revoked_at === null) {
+      row.revoked_at = new Date();
+      appStore.saveSession(row);
+    }
+    res.status(204).end();
+  });
+
+  return router;
+}
