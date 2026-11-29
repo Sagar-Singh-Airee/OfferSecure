@@ -261,7 +261,7 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
 
           {message && <Alert message={message} variant="error" />}
 
-          {!firebaseEnabled && (
+          {!firebaseEnabled && (import.meta.env.DEV || import.meta.env.VITE_DEMO_MODE === "true") && (
             <details className="auth-demo-helper">
               <summary>Explore pre-seeded demo roles</summary>
               <div className="auth-demo-grid">

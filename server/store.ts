@@ -3,193 +3,45 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppSettings } from "./config.js";
 import { encryptEnvelope, generateEd25519KeyPair, hashPassword, randomToken } from "./crypto.js";
+import type { BlacklistState, Role } from "./domain.js";
 import type {
-  BlacklistState,
-  ConsentState,
-  OfferState,
-  Role,
-  TrustLevel,
-} from "./domain.js";
-
-export interface User {
-  id: string;
-  email: string;
-  firebase_uid: string | null;
-  password_hash: string;
-  role: Role;
-  company_id: string | null;
-  failed_logins: number;
-  locked_until: Date | null;
-  created_at: Date;
-}
-
-export interface RefreshSession {
-  id: string;
-  user_id: string;
-  token_hash: string;
-  expires_at: Date;
-  revoked_at: Date | null;
-  created_at: Date;
-}
-
-export interface ArchivedPublicKey {
-  version: number;
-  public_key: Buffer;
-  revoked: boolean;
-}
-
-export interface Company {
-  id: string;
-  name: string;
-  domain: string;
-  public_key: Buffer;
-  encrypted_private_key: Buffer;
-  key_revoked: boolean;
-  key_version?: number;
-  previous_public_keys?: ArchivedPublicKey[];
-  domain_verified: boolean;
-  dns_verification_token: string | null;
-  created_at: Date;
-}
-
-export interface Offer {
-  id: string;
-  owner_id: string;
-  company_id: string | null;
-  public_id: string | null;
-  filename: string;
-  encrypted_blob: Buffer;
-  fingerprint: string;
-  simhash: bigint;
-  simhash_bands: string[];
-  state: OfferState;
-  trust_level: TrustLevel | null;
-  risk_score: number | null;
-  parsed_json: string;
-  assessment_json: string;
-  issuer_signature: Buffer | null;
-  key_version?: number;
-  issued_at: Date | null;
-  revoked_at: Date | null;
-  created_at: Date;
-}
-
-export interface Consent {
-  id: string;
-  owner_id: string;
-  offer_id: string;
-  recipient: string;
-  fields_json: string;
-  encrypted_values: Buffer;
-  token_hash: string;
-  state: ConsentState;
-  expires_at: Date;
-  view_count: number;
-  view_cap: number;
-  created_at: Date;
-  revoked_at: Date | null;
-}
-
-export interface FraudReport {
-  id: string;
-  reporter_id: string;
-  offer_id: string | null;
-  category: string;
-  description: string;
-  encrypted_description: Buffer | null;
-  encrypted_evidence: Buffer | null;
-  evidence_hash: string;
-  status: BlacklistState;
-  identifier_hash: string;
-  identifier_domain_hash?: string | null;
-  evidence_verified: boolean;
-  notice_sent_at: Date | null;
-  moderator_id: string | null;
-  moderator_rationale: string | null;
-  created_at: Date;
-}
-
-export interface AuditEvent {
-  id: number;
-  actor_id: string | null;
-  event_type: string;
-  payload_json: string;
-  prev_hash: string;
-  row_hash: string;
-  created_at: Date;
-}
-
-type SerializedUser = Omit<User, "locked_until" | "created_at"> & {
-  locked_until: string | null;
-  created_at: string;
-};
-
-type SerializedSession = Omit<RefreshSession, "expires_at" | "revoked_at" | "created_at"> & {
-  expires_at: string;
-  revoked_at: string | null;
-  created_at: string;
-};
-
-type SerializedCompany = Omit<
+  AuditEvent,
   Company,
-  "public_key" | "encrypted_private_key" | "previous_public_keys" | "created_at"
-> & {
-  public_key: string;
-  encrypted_private_key: string;
-  previous_public_keys?: Array<{ version: number; public_key: string; revoked: boolean }>;
-  created_at: string;
-};
-
-type SerializedOffer = Omit<
-  Offer,
-  "encrypted_blob" | "simhash" | "issuer_signature" | "issued_at" | "revoked_at" | "created_at"
-> & {
-  encrypted_blob: string;
-  simhash: string;
-  issuer_signature: string | null;
-  issued_at: string | null;
-  revoked_at: string | null;
-  created_at: string;
-};
-
-type SerializedConsent = Omit<Consent, "encrypted_values" | "expires_at" | "created_at" | "revoked_at"> & {
-  encrypted_values: string;
-  expires_at: string;
-  created_at: string;
-  revoked_at: string | null;
-};
-
-type SerializedFraudReport = Omit<
+  Consent,
   FraudReport,
-  "encrypted_description" | "encrypted_evidence" | "notice_sent_at" | "created_at"
-> & {
-  encrypted_description: string | null;
-  encrypted_evidence: string | null;
-  notice_sent_at: string | null;
-  created_at: string;
-};
+  Offer,
+  RefreshSession,
+  User,
+} from "./models.js";
+import {
+  hydrateAudit,
+  hydrateCompany,
+  hydrateConsent,
+  hydrateOffer,
+  hydrateReport,
+  hydrateSession,
+  hydrateUser,
+  serializeAudit,
+  serializeCompany,
+  serializeConsent,
+  serializeOffer,
+  serializeReport,
+  serializeSession,
+  serializeUser,
+  type SerializedSnapshot,
+  type WalEntry,
+} from "./persistence.js";
 
-type SerializedAudit = Omit<AuditEvent, "created_at"> & { created_at: string };
-
-interface SerializedSnapshot {
-  version: number;
-  users: SerializedUser[];
-  refreshSessions: SerializedSession[];
-  companies: SerializedCompany[];
-  offers: SerializedOffer[];
-  consents: SerializedConsent[];
-  fraudReports: SerializedFraudReport[];
-  auditEvents: SerializedAudit[];
-}
-
-type WalEntry =
-  | { op: "user"; data: SerializedUser }
-  | { op: "session"; data: SerializedSession }
-  | { op: "company"; data: SerializedCompany }
-  | { op: "offer"; data: SerializedOffer }
-  | { op: "consent"; data: SerializedConsent }
-  | { op: "report"; data: SerializedFraudReport }
-  | { op: "audit"; data: SerializedAudit };
+export type {
+  ArchivedPublicKey,
+  AuditEvent,
+  Company,
+  Consent,
+  FraudReport,
+  Offer,
+  RefreshSession,
+  User,
+} from "./models.js";
 
 const WAL_COMPACT_THRESHOLD = 100;
 
@@ -303,28 +155,28 @@ export class AppStore {
 
   addUser(user: User): void {
     this.indexUser(user);
-    this.appendWal({ op: "user", data: this.serializeUser(user) });
+    this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
   saveUser(user: User): void {
     this.indexUser(user);
-    this.appendWal({ op: "user", data: this.serializeUser(user) });
+    this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
   linkFirebaseUid(user: User, uid: string): void {
     user.firebase_uid = uid;
     this.usersByFirebaseUid.set(uid, user);
-    this.appendWal({ op: "user", data: this.serializeUser(user) });
+    this.appendWal({ op: "user", data: serializeUser(user) });
   }
 
   addRefreshSession(session: RefreshSession): void {
     this.indexSession(session);
-    this.appendWal({ op: "session", data: this.serializeSession(session) });
+    this.appendWal({ op: "session", data: serializeSession(session) });
   }
 
   saveSession(session: RefreshSession): void {
     this.indexSession(session);
-    this.appendWal({ op: "session", data: this.serializeSession(session) });
+    this.appendWal({ op: "session", data: serializeSession(session) });
   }
 
   listRefreshSessionsForUser(userId: string): RefreshSession[] {
@@ -340,22 +192,22 @@ export class AppStore {
 
   addCompany(company: Company): void {
     this.indexCompany(company);
-    this.appendWal({ op: "company", data: this.serializeCompany(company) });
+    this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
   saveCompany(company: Company): void {
     this.indexCompany(company);
-    this.appendWal({ op: "company", data: this.serializeCompany(company) });
+    this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
   addOffer(offer: Offer): void {
     this.indexOffer(offer);
-    this.appendWal({ op: "offer", data: this.serializeOffer(offer) });
+    this.appendWal({ op: "offer", data: serializeOffer(offer) });
   }
 
   saveOffer(offer: Offer): void {
     this.indexOffer(offer);
-    this.appendWal({ op: "offer", data: this.serializeOffer(offer) });
+    this.appendWal({ op: "offer", data: serializeOffer(offer) });
   }
 
   listOffersForOwner(ownerId: string): Offer[] {
@@ -400,12 +252,12 @@ export class AppStore {
 
   addConsent(consent: Consent): void {
     this.indexConsent(consent);
-    this.appendWal({ op: "consent", data: this.serializeConsent(consent) });
+    this.appendWal({ op: "consent", data: serializeConsent(consent) });
   }
 
   saveConsent(consent: Consent): void {
     this.indexConsent(consent);
-    this.appendWal({ op: "consent", data: this.serializeConsent(consent) });
+    this.appendWal({ op: "consent", data: serializeConsent(consent) });
   }
 
   listConsentsForOwner(ownerId: string): Consent[] {
@@ -421,12 +273,12 @@ export class AppStore {
 
   addFraudReport(report: FraudReport): void {
     this.indexFraudReport(report);
-    this.appendWal({ op: "report", data: this.serializeReport(report) });
+    this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
   saveReport(report: FraudReport): void {
     this.indexFraudReport(report);
-    this.appendWal({ op: "report", data: this.serializeReport(report) });
+    this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
   listReportsForReporter(reporterId: string): FraudReport[] {
@@ -612,7 +464,7 @@ export class AppStore {
       created_at: new Date(),
     };
     this.auditEvents.push(entry);
-    this.appendWal({ op: "audit", data: this.serializeAudit(entry) });
+    this.appendWal({ op: "audit", data: serializeAudit(entry) });
     return entry;
   }
 
@@ -628,146 +480,6 @@ export class AppStore {
       previous = event.row_hash;
     }
     return { valid: true, first_broken_id: null, checked: this.auditEvents.length };
-  }
-
-  private serializeUser(u: User): SerializedUser {
-    return {
-      ...u,
-      locked_until: u.locked_until ? u.locked_until.toISOString() : null,
-      created_at: u.created_at.toISOString(),
-    };
-  }
-
-  private serializeSession(s: RefreshSession): SerializedSession {
-    return {
-      ...s,
-      expires_at: s.expires_at.toISOString(),
-      revoked_at: s.revoked_at ? s.revoked_at.toISOString() : null,
-      created_at: s.created_at.toISOString(),
-    };
-  }
-
-  private serializeCompany(c: Company): SerializedCompany {
-    return {
-      ...c,
-      public_key: c.public_key.toString("base64"),
-      encrypted_private_key: c.encrypted_private_key.toString("base64"),
-      previous_public_keys: c.previous_public_keys?.map((k) => ({
-        version: k.version,
-        public_key: k.public_key.toString("base64"),
-        revoked: k.revoked,
-      })),
-      created_at: c.created_at.toISOString(),
-    };
-  }
-
-  private serializeOffer(o: Offer): SerializedOffer {
-    return {
-      ...o,
-      encrypted_blob: o.encrypted_blob.toString("base64"),
-      simhash: o.simhash.toString(),
-      issuer_signature: o.issuer_signature ? o.issuer_signature.toString("base64") : null,
-      issued_at: o.issued_at ? o.issued_at.toISOString() : null,
-      revoked_at: o.revoked_at ? o.revoked_at.toISOString() : null,
-      created_at: o.created_at.toISOString(),
-    };
-  }
-
-  private serializeConsent(c: Consent): SerializedConsent {
-    return {
-      ...c,
-      encrypted_values: c.encrypted_values.toString("base64"),
-      expires_at: c.expires_at.toISOString(),
-      created_at: c.created_at.toISOString(),
-      revoked_at: c.revoked_at ? c.revoked_at.toISOString() : null,
-    };
-  }
-
-  private serializeReport(r: FraudReport): SerializedFraudReport {
-    return {
-      ...r,
-      encrypted_description: r.encrypted_description ? r.encrypted_description.toString("base64") : null,
-      encrypted_evidence: r.encrypted_evidence ? r.encrypted_evidence.toString("base64") : null,
-      notice_sent_at: r.notice_sent_at ? r.notice_sent_at.toISOString() : null,
-      created_at: r.created_at.toISOString(),
-    };
-  }
-
-  private serializeAudit(a: AuditEvent): SerializedAudit {
-    return {
-      ...a,
-      created_at: a.created_at.toISOString(),
-    };
-  }
-
-  private hydrateUser(u: SerializedUser): User {
-    return {
-      ...u,
-      locked_until: u.locked_until ? new Date(u.locked_until) : null,
-      created_at: new Date(u.created_at),
-    };
-  }
-
-  private hydrateSession(s: SerializedSession): RefreshSession {
-    return {
-      ...s,
-      expires_at: new Date(s.expires_at),
-      revoked_at: s.revoked_at ? new Date(s.revoked_at) : null,
-      created_at: new Date(s.created_at),
-    };
-  }
-
-  private hydrateCompany(c: SerializedCompany): Company {
-    return {
-      ...c,
-      public_key: Buffer.from(c.public_key, "base64"),
-      encrypted_private_key: Buffer.from(c.encrypted_private_key, "base64"),
-      previous_public_keys: c.previous_public_keys?.map((k) => ({
-        version: k.version,
-        public_key: Buffer.from(k.public_key, "base64"),
-        revoked: k.revoked,
-      })),
-      created_at: new Date(c.created_at),
-    };
-  }
-
-  private hydrateOffer(o: SerializedOffer): Offer {
-    return {
-      ...o,
-      encrypted_blob: Buffer.from(o.encrypted_blob, "base64"),
-      simhash: BigInt(o.simhash),
-      issuer_signature: o.issuer_signature ? Buffer.from(o.issuer_signature, "base64") : null,
-      issued_at: o.issued_at ? new Date(o.issued_at) : null,
-      revoked_at: o.revoked_at ? new Date(o.revoked_at) : null,
-      created_at: new Date(o.created_at),
-    };
-  }
-
-  private hydrateConsent(c: SerializedConsent): Consent {
-    return {
-      ...c,
-      encrypted_values: Buffer.from(c.encrypted_values, "base64"),
-      expires_at: new Date(c.expires_at),
-      created_at: new Date(c.created_at),
-      revoked_at: c.revoked_at ? new Date(c.revoked_at) : null,
-    };
-  }
-
-  private hydrateReport(r: SerializedFraudReport): FraudReport {
-    return {
-      ...r,
-      encrypted_description: r.encrypted_description ? Buffer.from(r.encrypted_description, "base64") : null,
-      encrypted_evidence: r.encrypted_evidence ? Buffer.from(r.encrypted_evidence, "base64") : null,
-      notice_sent_at: r.notice_sent_at ? new Date(r.notice_sent_at) : null,
-      created_at: new Date(r.created_at),
-    };
-  }
-
-  private hydrateAudit(a: SerializedAudit): AuditEvent {
-    return {
-      ...a,
-      created_at: new Date(a.created_at),
-    };
   }
 
   private appendWal(entry: WalEntry): void {
@@ -849,13 +561,13 @@ export class AppStore {
     this.walDirReady = true;
     const snapshot: SerializedSnapshot = {
       version: 2,
-      users: Array.from(this.users.values()).map((u) => this.serializeUser(u)),
-      refreshSessions: Array.from(this.refreshSessions.values()).map((s) => this.serializeSession(s)),
-      companies: Array.from(this.companies.values()).map((c) => this.serializeCompany(c)),
-      offers: Array.from(this.offers.values()).map((o) => this.serializeOffer(o)),
-      consents: Array.from(this.consents.values()).map((c) => this.serializeConsent(c)),
-      fraudReports: Array.from(this.fraudReports.values()).map((r) => this.serializeReport(r)),
-      auditEvents: this.auditEvents.map((a) => this.serializeAudit(a)),
+      users: Array.from(this.users.values()).map((u) => serializeUser(u)),
+      refreshSessions: Array.from(this.refreshSessions.values()).map((s) => serializeSession(s)),
+      companies: Array.from(this.companies.values()).map((c) => serializeCompany(c)),
+      offers: Array.from(this.offers.values()).map((o) => serializeOffer(o)),
+      consents: Array.from(this.consents.values()).map((c) => serializeConsent(c)),
+      fraudReports: Array.from(this.fraudReports.values()).map((r) => serializeReport(r)),
+      auditEvents: this.auditEvents.map((a) => serializeAudit(a)),
     };
     const tmpPath = `${this.dataFilePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf8");
@@ -906,13 +618,13 @@ export class AppStore {
     if (hasSnapshot) {
       const raw = fs.readFileSync(this.dataFilePath, "utf8");
       const parsed = JSON.parse(raw) as SerializedSnapshot;
-      for (const u of parsed.users) this.indexUser(this.hydrateUser(u));
-      for (const s of parsed.refreshSessions) this.indexSession(this.hydrateSession(s));
-      for (const c of parsed.companies) this.indexCompany(this.hydrateCompany(c));
-      for (const o of parsed.offers) this.indexOffer(this.hydrateOffer(o));
-      for (const c of parsed.consents) this.indexConsent(this.hydrateConsent(c));
-      for (const r of parsed.fraudReports) this.indexFraudReport(this.hydrateReport(r));
-      this.auditEvents = parsed.auditEvents.map((a) => this.hydrateAudit(a));
+      for (const u of parsed.users) this.indexUser(hydrateUser(u));
+      for (const s of parsed.refreshSessions) this.indexSession(hydrateSession(s));
+      for (const c of parsed.companies) this.indexCompany(hydrateCompany(c));
+      for (const o of parsed.offers) this.indexOffer(hydrateOffer(o));
+      for (const c of parsed.consents) this.indexConsent(hydrateConsent(c));
+      for (const r of parsed.fraudReports) this.indexFraudReport(hydrateReport(r));
+      this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
     }
 
     if (hasWal) {
@@ -925,25 +637,25 @@ export class AppStore {
         replayed += 1;
         switch (entry.op) {
           case "user":
-            this.indexUser(this.hydrateUser(entry.data));
+            this.indexUser(hydrateUser(entry.data));
             break;
           case "session":
-            this.indexSession(this.hydrateSession(entry.data));
+            this.indexSession(hydrateSession(entry.data));
             break;
           case "company":
-            this.indexCompany(this.hydrateCompany(entry.data));
+            this.indexCompany(hydrateCompany(entry.data));
             break;
           case "offer":
-            this.indexOffer(this.hydrateOffer(entry.data));
+            this.indexOffer(hydrateOffer(entry.data));
             break;
           case "consent":
-            this.indexConsent(this.hydrateConsent(entry.data));
+            this.indexConsent(hydrateConsent(entry.data));
             break;
           case "report":
-            this.indexFraudReport(this.hydrateReport(entry.data));
+            this.indexFraudReport(hydrateReport(entry.data));
             break;
           case "audit": {
-            const event = this.hydrateAudit(entry.data);
+            const event = hydrateAudit(entry.data);
             const idx = this.auditEvents.findIndex((existing) => existing.id === event.id);
             if (idx >= 0) {
               this.auditEvents[idx] = event;

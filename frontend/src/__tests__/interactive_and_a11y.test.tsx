@@ -518,4 +518,51 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     const rotateCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/issuer/company/rotate-key"));
     expect(JSON.parse(String(rotateCall?.[1]?.body))).toEqual({ revoke_previous: true });
   });
+
+  it("verifies WCAG 2.1 AA (>= 4.5:1) color contrast across all design system token pairs in styles.css", () => {
+    const cssPath = path.resolve(process.cwd(), "frontend/src/styles.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+    const tokens = new Map<string, string>();
+    for (const match of css.matchAll(/(--[a-z-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+      tokens.set(match[1], match[2]);
+    }
+
+    const luminance = (hex: string): number => {
+      const rgb = [1, 3, 5]
+        .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    };
+
+    const contrast = (fgHex: string, bgHex: string): number => {
+      const l1 = luminance(fgHex);
+      const l2 = luminance(bgHex);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const pairs: Array<[string, string]> = [
+      ["--ink", "--canvas"],
+      ["--ink", "--card"],
+      ["--ink-soft", "--canvas"],
+      ["--ink-soft", "--card"],
+      ["--ink-muted", "--canvas"],
+      ["--ink-muted", "--card"],
+      ["--brand", "--card"],
+      ["--brand", "--brand-soft"],
+      ["--ok", "--ok-bg"],
+      ["--warn", "--warn-bg"],
+      ["--bad", "--bad-bg"],
+    ];
+
+    for (const [fg, bg] of pairs) {
+      const fgHex = tokens.get(fg);
+      const bgHex = tokens.get(bg);
+      expect(fgHex, `Missing CSS token ${fg}`).toBeDefined();
+      expect(bgHex, `Missing CSS token ${bg}`).toBeDefined();
+      expect(contrast(fgHex!, bgHex!), `Contrast ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast("#ffffff", tokens.get("--brand")!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#ffffff", tokens.get("--brand-dark")!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#ffffff", tokens.get("--bad")!)).toBeGreaterThanOrEqual(4.5);
+  });
 });

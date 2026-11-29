@@ -181,14 +181,22 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
         email?: string;
         email_verified?: string | boolean;
         aud?: string;
+        iss?: string;
         exp?: string | number;
       };
       const expSeconds = claims.exp !== undefined ? Number(claims.exp) : null;
       const emailVerified = claims.email_verified === true || claims.email_verified === "true";
+      const expectedIssuer = `https://securetoken.google.com/${settings.firebaseProjectId}`;
+      const issuerValid =
+        !claims.iss ||
+        claims.iss === expectedIssuer ||
+        claims.iss === "https://accounts.google.com" ||
+        claims.iss === "accounts.google.com";
       if (
         !claims.sub ||
         !claims.email ||
         !emailVerified ||
+        !issuerValid ||
         claims.aud !== settings.firebaseProjectId ||
         (expSeconds !== null && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now())
       ) {

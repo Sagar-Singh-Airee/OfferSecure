@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 
 const DEFAULT_JWT_SECRET = "demo-only-secret-change-me-before-production";
@@ -115,7 +116,9 @@ export function getSettings(): AppSettings {
 
   const dataFilePath =
     process.env.OFFERSECURE_DATA_FILE ||
-    path.resolve(process.cwd(), ".data", "offersecure-store.json");
+    (process.env.VERCEL
+      ? path.join(os.tmpdir(), "offersecure-store.json")
+      : path.resolve(process.cwd(), ".data", "offersecure-store.json"));
 
   const corsOrigins = (process.env.CORS_ORIGINS || "")
     .split(",")
