@@ -1,0 +1,26 @@
+Metadata-Version: 2.4
+Name: offer-secure
+Version: 0.1.0
+Summary: Consent-first recruitment-offer verification
+Requires-Python: >=3.12
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: uvicorn[standard]>=0.30
+Requires-Dist: pydantic-settings>=2.6
+Requires-Dist: sqlalchemy>=2.0
+Requires-Dist: argon2-cffi>=23.1
+Requires-Dist: PyJWT>=2.9
+Requires-Dist: cryptography>=43
+Requires-Dist: python-multipart>=0.0.12
+Requires-Dist: email-validator>=2.2
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: pytest-cov>=5; extra == "dev"
+Requires-Dist: httpx>=0.27; extra == "dev"
+Requires-Dist: hypothesis>=6; extra == "dev"
+Requires-Dist: ruff>=0.8; extra == "dev"
+Requires-Dist: mypy>=1.13; extra == "dev"
+Provides-Extra: gcp
+Requires-Dist: google-cloud-storage>=2.18; extra == "gcp"
+Requires-Dist: google-cloud-kms>=3.3; extra == "gcp"
+Requires-Dist: google-genai>=1.0; extra == "gcp"
+Requires-Dist: firebase-admin>=6.6; extra == "gcp"
