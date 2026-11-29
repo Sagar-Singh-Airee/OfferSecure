@@ -150,6 +150,7 @@ export async function api<T>(path: string, token?: string, init?: RequestInit): 
     credentials: "include",
     ...init,
     headers: {
+      Accept: "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
