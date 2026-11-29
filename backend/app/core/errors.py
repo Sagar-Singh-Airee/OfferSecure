@@ -39,6 +39,13 @@ class InvalidState(DomainError):
         super().__init__(409, "Invalid state transition", detail)
 
 
+class Conflict(DomainError):
+    """A uniqueness or precondition conflict."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(409, "Conflict", detail)
+
+
 async def domain_error_handler(_: Request, exc: Exception) -> JSONResponse:
     """Return an RFC 7807-compatible JSON problem without sensitive details."""
     if not isinstance(exc, DomainError):

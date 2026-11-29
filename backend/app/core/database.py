@@ -61,6 +61,11 @@ def upgrade_demo_sqlite_schema() -> None:
         for name, definition in report_additions.items():
             if name not in report_columns:
                 connection.execute(text(f"ALTER TABLE fraud_reports ADD COLUMN {name} {definition}"))
+    if "companies" in inspect(engine).get_table_names():
+        company_columns = {column["name"] for column in inspect(engine).get_columns("companies")}
+        if "dns_verification_token" not in company_columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE companies ADD COLUMN dns_verification_token VARCHAR(64)"))
 
 
 def get_session() -> Generator[Session, None, None]:

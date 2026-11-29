@@ -102,6 +102,7 @@ class Company(Base):
     encrypted_private_key: Mapped[bytes] = mapped_column(LargeBinary)
     key_revoked: Mapped[bool] = mapped_column(default=False)
     domain_verified: Mapped[bool] = mapped_column(default=False)
+    dns_verification_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

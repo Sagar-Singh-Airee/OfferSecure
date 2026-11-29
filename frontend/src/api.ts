@@ -79,9 +79,65 @@ export type AuditVerification = {
   checked: number;
 };
 
+export type CompanyProfile = {
+  id: string;
+  name: string;
+  domain: string;
+  domain_verified: boolean;
+  key_revoked: boolean;
+  dns_txt_host: string;
+  dns_txt_record: string;
+  created_at: string;
+};
+
+export type SessionInfo = {
+  id: string;
+  created_at: string;
+  expires_at: string;
+  revoked: boolean;
+};
+
+export type UserReport = {
+  id: string;
+  status: string;
+  category: string;
+  created_at: string;
+};
+
+export type ModerationReportDetail = {
+  id: string;
+  status: string;
+  category: string;
+  narrative: string;
+  evidence: string;
+  evidence_hash: string;
+  evidence_verified: boolean;
+  notice_sent_at?: string;
+};
+
+export type AdminUser = {
+  id: string;
+  email: string;
+  role: Role;
+  company_id: string | null;
+  created_at: string;
+};
+
+export type AdminCompany = {
+  id: string;
+  name: string;
+  domain: string;
+  domain_verified: boolean;
+  key_revoked: boolean;
+  created_at: string;
+};
+
 export type ApiError = Error & { status?: number };
 
-const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+// In development (Vite proxy active) VITE_API_BASE_URL is not set, so the
+// empty string keeps every fetch on the same origin — no CORS, no cookie issues.
+// In production Docker builds the build-arg sets this to the real API origin.
+const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "";
 
 function errorFor(response: Response, detail?: string): ApiError {
   const error = new Error(detail ?? "Something went wrong. Please try again.") as ApiError;

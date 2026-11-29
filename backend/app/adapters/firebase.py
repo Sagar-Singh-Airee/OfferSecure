@@ -25,7 +25,7 @@ def verify_firebase_id_token(id_token: str, settings: Settings) -> FirebaseIdent
     if not settings.firebase_auth_enabled or not settings.firebase_project_id:
         raise DomainError(503, "Firebase sign-in unavailable", "Firebase sign-in is not configured for this environment.")
     try:
-        import firebase_admin  # type: ignore[import-not-found]
+        import firebase_admin  # type: ignore[import-untyped]
         from firebase_admin import auth
 
         if not firebase_admin._apps:

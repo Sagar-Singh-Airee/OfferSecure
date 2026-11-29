@@ -86,3 +86,21 @@ class IssueOfferRequest(StrictModel):
     base_minor: int = Field(ge=0, le=10_000_000_000)
     currency: str = Field(pattern="^(INR|USD|EUR|GBP)$")
     title: str = Field(min_length=2, max_length=120)
+
+
+class CompanyOnboardRequest(StrictModel):
+    name: str = Field(min_length=2, max_length=160)
+    domain: str = Field(min_length=3, max_length=253, pattern=r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+
+
+class DomainVerifyRequest(StrictModel):
+    simulate_demo: bool = False
+
+
+class AppealRequest(StrictModel):
+    rationale: str = Field(min_length=10, max_length=2000)
+
+
+class AdminUserRoleRequest(StrictModel):
+    role: Role = Field(strict=False)
+    company_id: str | None = Field(default=None, min_length=36, max_length=36)

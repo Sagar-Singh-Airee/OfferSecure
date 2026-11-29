@@ -95,8 +95,35 @@ def transition_report(
 
 def moderator_queue(session: Session) -> list[FraudReport]:
     """Return report review work sorted by review state, without exposing it publicly."""
-    states = [BlacklistState.REPORTED, BlacklistState.UNDER_REVIEW, BlacklistState.NOTICE_SENT, BlacklistState.CONFIRMED]
+    states = [
+        BlacklistState.REPORTED,
+        BlacklistState.UNDER_REVIEW,
+        BlacklistState.NOTICE_SENT,
+        BlacklistState.CONFIRMED,
+        BlacklistState.BLACKLISTED,
+        BlacklistState.APPEALED,
+    ]
     return list(session.scalars(select(FraudReport).where(FraudReport.status.in_(states)).order_by(FraudReport.created_at)))
+
+
+def user_reports(session: Session, user: User) -> list[FraudReport]:
+    """Return reports filed by the authenticated user without decrypting other users' data."""
+    return list(
+        session.scalars(
+            select(FraudReport).where(FraudReport.reporter_id == user.id).order_by(FraudReport.created_at.desc())
+        )
+    )
+
+
+def appeal_report(session: Session, actor: User, report_id: str, rationale: str) -> FraudReport:
+    """Allow an authenticated party to appeal a BLACKLISTED decision for moderator review."""
+    report = session.get(FraudReport, report_id)
+    if not report:
+        raise NotFound()
+    report.status = transition_blacklist(report.status, BlacklistState.APPEALED)
+    report.moderator_rationale = rationale
+    append_audit(session, actor.id, "blacklist.appealed", {"report_id": report.id})
+    return report
 
 
 def moderator_report_detail(session: Session, moderator: User, report_id: str, settings: Settings) -> dict[str, str]:

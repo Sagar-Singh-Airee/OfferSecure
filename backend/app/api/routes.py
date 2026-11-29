@@ -15,9 +15,13 @@ from app.adapters.firebase import verify_firebase_id_token
 from app.adapters.ocr import DemoOcr
 from app.core.config import Settings, get_settings
 from app.core.database import get_session
-from app.models.entities import Consent, Offer, RefreshSession, Role, User
+from app.models.entities import Company, Consent, Offer, RefreshSession, Role, User
 from app.models.schemas import (
+    AdminUserRoleRequest,
+    AppealRequest,
     AuditVerification,
+    CompanyOnboardRequest,
+    DomainVerifyRequest,
     FirebaseExchangeRequest,
     IssueOfferRequest,
     LoginRequest,
@@ -40,13 +44,24 @@ from app.services.auth import (
 from app.services.consent import create_share, revoke_share, view_share
 from app.services.documents import create_offer, owned_offer
 from app.services.fraud import (
+    appeal_report,
     create_report,
     moderator_queue,
     moderator_report_detail,
     restricted_lookup,
     transition_report,
+    user_reports,
 )
-from app.services.issuer import issue_offer, public_verify, revoke_issued_offer
+from app.services.issuer import (
+    get_company_profile,
+    get_issued_offer_for_artifact,
+    issue_offer,
+    onboard_company,
+    public_verify,
+    revoke_company_key,
+    revoke_issued_offer,
+    verify_company_domain,
+)
 from app.services.verification import saved_assessment, verify_offer
 
 router = APIRouter()
@@ -475,3 +490,209 @@ def audit_verify_endpoint(
 ) -> AuditVerification:
     """Allow only administrators to verify audit-chain integrity."""
     return verify_audit_chain(session)
+
+
+# ── Company onboarding & domain verification ──────────────────────────
+
+
+@router.get("/issuer/company")
+def company_profile_endpoint(
+    user: User = Depends(require_roles(Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Return the HR user's company profile with DNS verification instructions."""
+    profile = get_company_profile(session, user)
+    return {"company": profile}
+
+
+@router.post("/issuer/company", status_code=201)
+def company_onboard_endpoint(
+    request: CompanyOnboardRequest,
+    user: User = Depends(require_roles(Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    """Create a new company with an Ed25519 key pair and issue a DNS TXT token."""
+    company = onboard_company(session, user, request.name, request.domain, settings)
+    return {
+        "id": company.id,
+        "domain": company.domain,
+        "domain_verified": company.domain_verified,
+        "dns_txt_host": f"_offersecure.{company.domain}",
+        "dns_txt_record": f"offersecure-verify={company.dns_verification_token}",
+        "note": "Add a TXT record to your DNS and call POST /issuer/company/verify-domain.",
+    }
+
+
+@router.post("/issuer/company/verify-domain")
+def verify_domain_endpoint(
+    request: DomainVerifyRequest,
+    user: User = Depends(require_roles(Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    """Check DNS TXT ownership proof, or accept demo simulation in demo env."""
+    return verify_company_domain(session, user, request.simulate_demo, settings)
+
+
+@router.post("/issuer/company/revoke-key")
+def revoke_key_endpoint(
+    user: User = Depends(require_roles(Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Revoke the company's Ed25519 signing key permanently."""
+    company = revoke_company_key(session, user)
+    return {"id": company.id, "status": "key_revoked"}
+
+
+# ── Issuer PDF / QR artifacts ─────────────────────────────────────────
+
+
+@router.get("/issuer/offers/{offer_id}/pdf")
+def offer_pdf_endpoint(
+    offer_id: str,
+    user: User = Depends(require_roles(Role.CANDIDATE, Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Download a generated PDF certificate for an issuer-signed offer."""
+    from app.adapters.issuer_artifacts import render_offer_pdf  # noqa: PLC0415
+
+    offer, company = get_issued_offer_for_artifact(session, user, offer_id)
+    parsed = json.loads(offer.parsed_json)
+    verify_url = f"{settings.cors_origin_list[0]}/verify/{offer.public_id}"
+    pdf_bytes = render_offer_pdf(
+        company_name=company.name,
+        title=parsed.get("title", "Offer"),
+        currency=parsed.get("currency", "INR"),
+        base_minor=parsed.get("base_minor", 0),
+        public_id=offer.public_id or "",
+        issued_at=(offer.issued_at.date().isoformat() if offer.issued_at else "N/A"),
+        verify_url=verify_url,
+        status=offer.state.value,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="offersecure-{offer.public_id or offer.id[:8]}.pdf"'},
+    )
+
+
+@router.get("/issuer/offers/{offer_id}/qr")
+def offer_qr_endpoint(
+    offer_id: str,
+    user: User = Depends(require_roles(Role.CANDIDATE, Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Return an SVG verification QR matrix for an issuer-signed offer."""
+    from app.adapters.issuer_artifacts import render_verification_qr_svg  # noqa: PLC0415
+
+    offer, company = get_issued_offer_for_artifact(session, user, offer_id)
+    verify_url = f"{settings.cors_origin_list[0]}/verify/{offer.public_id}"
+    svg = render_verification_qr_svg(verify_url, offer.public_id or offer.id)
+    return Response(content=svg, media_type="image/svg+xml")
+
+
+# ── User fraud reports & appeals ───────────────────────────────────────
+
+
+@router.get("/reports")
+def my_reports_endpoint(
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, object]]]:
+    """List fraud reports filed by the authenticated user."""
+    reports = user_reports(session, user)
+    return {
+        "items": [
+            {"id": r.id, "status": r.status.value, "category": r.category, "created_at": r.created_at}
+            for r in reports
+        ]
+    }
+
+
+@router.post("/reports/{report_id}/appeal")
+def appeal_endpoint(
+    report_id: str,
+    request: AppealRequest,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Appeal a BLACKLISTED decision for independent moderator review."""
+    report = appeal_report(session, user, report_id, request.rationale)
+    return {"id": report.id, "status": report.status.value}
+
+
+# ── Admin endpoints ───────────────────────────────────────────────────
+
+
+@router.get("/admin/users")
+def admin_list_users_endpoint(
+    _: User = Depends(require_roles(Role.SYSTEM_ADMIN)),
+    session: Session = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    """List all users without exposing password hashes."""
+    users = session.scalars(select(User).order_by(User.created_at.desc()).limit(limit).offset(offset)).all()
+    return {
+        "items": [
+            {"id": u.id, "email": u.email, "role": u.role.value, "company_id": u.company_id, "created_at": u.created_at}
+            for u in users
+        ],
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@router.post("/admin/users/{user_id}/role")
+def admin_set_role_endpoint(
+    user_id: str,
+    request: AdminUserRoleRequest,
+    _: User = Depends(require_roles(Role.SYSTEM_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Assign a role and optionally a company to a user."""
+    from app.core.errors import NotFound  # noqa: PLC0415
+
+    target = session.get(User, user_id)
+    if not target:
+        raise NotFound()
+    target.role = request.role
+    if request.company_id is not None:
+        target.company_id = request.company_id
+    return {"id": target.id, "role": target.role.value}
+
+
+@router.get("/admin/companies")
+def admin_list_companies_endpoint(
+    _: User = Depends(require_roles(Role.SYSTEM_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, object]]]:
+    """List all registered companies."""
+    companies = session.scalars(select(Company).order_by(Company.created_at.desc())).all()
+    return {
+        "items": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "domain": c.domain,
+                "domain_verified": c.domain_verified,
+                "key_revoked": c.key_revoked,
+                "created_at": c.created_at,
+            }
+            for c in companies
+        ]
+    }
+
+
+@router.post("/admin/companies/{company_id}/revoke-key")
+def admin_revoke_key_endpoint(
+    company_id: str,
+    user: User = Depends(require_roles(Role.SYSTEM_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Admin override to revoke any company's signing key."""
+    company = revoke_company_key(session, user, company_id)
+    return {"id": company.id, "status": "key_revoked"}

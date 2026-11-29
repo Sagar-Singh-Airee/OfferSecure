@@ -34,18 +34,74 @@ def _safe_extension(filename: str) -> str:
     return ext if ext in _ALLOWED_EXTENSIONS else ""
 
 
+def _extract_line_field(text: str, pattern: str) -> str | None:
+    match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        return None
+    value = match.group(1).strip(" :,-\t\r")
+    return value[:120] if value else None
+
+
 def _parsed_fields(text: str) -> dict[str, object]:
     salary_match = re.search(r"(?:salary|ctc|base)[^\n]{0,40}", text, re.IGNORECASE)
     salary = parse_amount(salary_match.group(0)) if salary_match else parse_amount("")
+    bonus_match = re.search(r"(?:annual\s+bonus|performance\s+bonus|bonus)[^\n]{0,40}", text, re.IGNORECASE)
+    bonus = parse_amount(bonus_match.group(0)) if bonus_match else None
+    joining_match = re.search(r"(?:joining\s+bonus|sign[- ]?on\s+bonus)[^\n]{0,40}", text, re.IGNORECASE)
+    joining_bonus = parse_amount(joining_match.group(0)) if joining_match else None
+
     email_match = re.search(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})", text)
-    return {
+    employer = _extract_line_field(text, r"^(?:employer|company|organization)\s*[:\-]\s*(.+)$")
+    if not employer and email_match:
+        employer = email_match.group(1).split(".")[0].capitalize()
+    candidate_name = _extract_line_field(text, r"^(?:candidate(?:\s+name)?|offered\s+to|name)\s*[:\-]\s*(.+)$")
+    if not candidate_name:
+        candidate_name = _extract_line_field(text, r"^dear\s+([A-Za-z][A-Za-z .'-]{1,60}),?$")
+    designation = _extract_line_field(text, r"^(?:designation|role|position|title|job\s+title)\s*[:\-]\s*(.+)$")
+    equity = _extract_line_field(text, r"^(?:equity|esop|rsu|stock\s+options)\s*[:\-]\s*(.+)$")
+    issue_date = _extract_line_field(text, r"(?:issue\s+date|date\s+of\s+offer|dated?)\s*[:\-]\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})")
+    joining_date = _extract_line_field(text, r"(?:joining\s+date|start\s+date|doj)\s*[:\-]\s*([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\s+[A-Za-z]{3,9}\s+[0-9]{4})")
+
+    missing_fields: list[str] = []
+    if salary.minor_units is None:
+        missing_fields.append("base_compensation")
+    if not employer:
+        missing_fields.append("employer")
+    if not designation:
+        missing_fields.append("designation")
+    if not email_match:
+        missing_fields.append("sender_email")
+
+    payment_language = bool(
+        re.search(
+            r"\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge"
+            r"|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+    result: dict[str, object] = {
         "base_minor": salary.minor_units,
         "currency": salary.currency,
         "confidence": salary.confidence,
         "unparseable_reason": salary.reason,
         "email_domain": email_match.group(1).lower() if email_match else None,
-        "payment_language": bool(re.search(r"registration fee|security deposit|pay to confirm", text, re.IGNORECASE)),
+        "payment_language": payment_language,
+        "employer": employer,
+        "candidate_name": candidate_name,
+        "designation": designation,
+        "issue_date": issue_date,
+        "joining_date": joining_date,
+        "equity": equity,
+        "frequency": "ANNUAL" if salary.minor_units is not None else None,
+        "missing_fields": missing_fields,
     }
+    if bonus and bonus.minor_units is not None:
+        result["bonus_minor"] = bonus.minor_units
+    if joining_bonus and joining_bonus.minor_units is not None:
+        result["joining_bonus_minor"] = joining_bonus.minor_units
+    return result
 
 
 def create_offer(session: Session, owner: User, filename: str, content: bytes, ocr: OcrPort, settings: Settings) -> Offer:

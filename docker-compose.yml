@@ -3,20 +3,40 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file: .env.docker          # see .env.docker.example — never commit secrets
     environment:
-      ENV: demo
-      DATABASE_URL: sqlite:////data/offersecure.db
-      JWT_SECRET: demo-only-secret-change-me-before-production
-      MASTER_KEY: ZGVtby1vbmx5LTMyLWJ5dGUtbWFzdGVyLWtleS0xMjM=
-    ports: ["8000:8000"]
-    volumes: ["offersecure-data:/data"]
+      # Ensure the cookie is scoped to the shared network path and that the
+      # FastAPI backend trusts requests arriving through the nginx proxy.
+      CORS_ORIGINS: "http://localhost:5173,http://web:8080"
+      COOKIE_SECURE: "false"       # TLS is terminated by the reverse proxy; set
+                                   # true when you put a TLS load balancer in front.
+    ports:
+      - "8000:8000"                # Expose directly for local curl / testing only.
+    volumes:
+      - offersecure-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   web:
     build:
       context: .
       dockerfile: frontend/Dockerfile
       args:
-        VITE_API_BASE_URL: http://localhost:8000
-    ports: ["5173:8080"]
-    depends_on: [api]
+        # Leave VITE_API_BASE_URL empty — nginx proxies API calls to the backend
+        # container, so the browser stays same-origin and cookies work correctly.
+        VITE_API_BASE_URL: ""
+    environment:
+      # Tell nginx which upstream to forward API requests to (docker service name).
+      NGINX_API_UPSTREAM: "api:8000"
+    ports:
+      - "5173:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   offersecure-data:

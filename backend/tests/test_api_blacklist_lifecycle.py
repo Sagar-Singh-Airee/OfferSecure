@@ -48,7 +48,7 @@ def test_restricted_blacklist_requires_moderated_http_lifecycle() -> None:
         report_id = first_report.json()["id"]
 
         moderator_headers = {"Authorization": f"Bearer {_token(client, moderator_email, password)}"}
-        queue = client.get("/moderation/reports", headers=moderator_headers)
+        queue = client.get("/moderation/reports?limit=200", headers=moderator_headers)
         assert queue.status_code == 200
         assert any(item["id"] == report_id and "description" not in item for item in queue.json()["items"])
         detail = client.get(f"/moderation/reports/{report_id}", headers=moderator_headers)

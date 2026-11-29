@@ -27,7 +27,6 @@ from app.models.entities import RefreshSession, Role, User
 from app.models.schemas import LoginRequest, RegisterRequest
 from app.services.audit import append_audit
 
-
 # Register Bearer authentication in OpenAPI so Swagger displays Authorize.
 bearer_scheme = HTTPBearer(auto_error=False)
 

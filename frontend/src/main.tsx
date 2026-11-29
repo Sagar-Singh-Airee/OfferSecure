@@ -10,21 +10,20 @@ import {
   Routes,
   useNavigate,
   useParams,
+  useSearchParams,
 } from "react-router-dom";
 import {
   api,
   type Assessment,
-  type AuditVerification,
-  type IssuedOffer,
-  type ModerationReport,
   type Offer,
   type OfferDetail,
   type Share,
   type Signal,
   type SignalsResponse,
   type User,
+  type UserReport,
 } from "./api";
-import { EmptyVaultIllustration, VaultHeroIllustration } from "./components/Illustrations";
+import { EmptyVaultIllustration } from "./components/Illustrations";
 import {
   Alert,
   CopyButton,
@@ -35,7 +34,18 @@ import {
   TrustBadge,
 } from "./components/Ui";
 import { copy } from "./copy";
-import { firebaseEnabled, firebasePasswordIdToken } from "./firebase";
+import {
+  firebaseEnabled,
+  firebaseGoogleIdToken,
+  firebasePasswordIdToken,
+  googleSignInEnabled,
+} from "./firebase";
+import { AccountSettings } from "./pages/AccountSettings";
+import { AdminDashboard } from "./pages/AdminDashboard";
+import { IssuerDashboard } from "./pages/IssuerDashboard";
+import { LandingPage } from "./pages/LandingPage";
+import { ModeratorDashboard } from "./pages/ModeratorDashboard";
+import { OfferDetailPage } from "./pages/OfferDetailPage";
 import "./styles.css";
 
 function formatMinor(minor: unknown, currency = "INR"): string {
@@ -48,13 +58,36 @@ function formatMinor(minor: unknown, currency = "INR"): string {
   }
 }
 
+function passwordStrength(password: string): { label: string; score: number; tone: string } {
+  if (!password) return { label: "Minimum 12 characters", score: 0, tone: "muted" };
+  let score = 0;
+  if (password.length >= 12) score += 1;
+  if (password.length >= 16) score += 1;
+  if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
+  if (/\d/.test(password) && /[^A-Za-z0-9]/.test(password)) score += 1;
+  if (score <= 1) return { label: "Needs at least 12 characters & mixed case", score: 1, tone: "bad" };
+  if (score === 2) return { label: "Fair — add numbers or symbols", score: 2, tone: "warn" };
+  if (score === 3) return { label: "Strong passphrase", score: 3, tone: "ok" };
+  return { label: "Excellent passphrase", score: 4, tone: "ok" };
+}
+
 function Auth({ onReady }: { onReady: (token: string, user: User) => void }): JSX.Element {
-  const [registering, setRegistering] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [registering, setRegistering] = useState(searchParams.get("mode") === "register");
   const [role, setRole] = useState<"CANDIDATE" | "VERIFIER">("CANDIDATE");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const strength = useMemo(() => passwordStrength(password), [password]);
+
+  function switchMode(nextRegistering: boolean): void {
+    setRegistering(nextRegistering);
+    setMessage("");
+    setSearchParams(nextRegistering ? { mode: "register" } : {}, { replace: true });
+  }
 
   async function completeFirebaseSignIn(idToken: string): Promise<void> {
     const answer = await api<{ access_token: string }>("/auth/firebase/exchange", undefined, {
@@ -64,6 +97,21 @@ function Auth({ onReady }: { onReady: (token: string, user: User) => void }): JS
     });
     const user = await api<User>("/me", answer.access_token);
     onReady(answer.access_token, user);
+  }
+
+  async function continueWithGoogle(): Promise<void> {
+    setBusy(true);
+    setMessage("");
+    try {
+      const idToken = await firebaseGoogleIdToken();
+      await completeFirebaseSignIn(idToken);
+    } catch (requestError) {
+      setMessage(
+        requestError instanceof Error ? requestError.message : "Google sign-in could not be completed.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -97,102 +145,187 @@ function Auth({ onReady }: { onReady: (token: string, user: User) => void }): JS
   }
 
   return (
-    <main className="auth-page" id="main-content">
-      <section className="auth-hero">
-        <p className="eyebrow">{copy.appName} · Privacy-First Trust</p>
-        <h1>
-          Verify every offer.
-          <br />
-          Consent every pay.
-        </h1>
-        <p className="auth-hero-lead">
-          Inspect recruitment offers for tampering and sender risk, share encrypted compensation
-          ranges on your terms, and report verified fraud without public exposure.
-        </p>
+    <div className="auth-shell">
+      <header className="auth-topbar">
+        <Link className="brand" to="/">
+          <span className="brand-mark" aria-hidden="true">
+            O
+          </span>
+          <span className="brand-text">
+            <span>{copy.appName}</span>
+            <small>Recruitment Offer Trust</small>
+          </span>
+        </Link>
+        <Link className="auth-back-link" to="/">
+          ← Back to overview
+        </Link>
+      </header>
 
-        <div className="auth-visual">
-          <VaultHeroIllustration />
-        </div>
+      <main className="auth-center" id="main-content">
+        <section className="auth-card" aria-labelledby="auth-heading">
+          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!registering}
+              className={`auth-tab ${!registering ? "is-active" : ""}`}
+              onClick={() => switchMode(false)}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={registering}
+              className={`auth-tab ${registering ? "is-active" : ""}`}
+              onClick={() => switchMode(true)}
+            >
+              Create account
+            </button>
+          </div>
 
-        <div className="auth-pillars">
-          <div className="pillar-card">
-            <strong>Explainable Risk</strong>
-            Deterministic scoring with clear, inspectable reasons.
+          <div className="auth-card-head">
+            <h1 id="auth-heading">
+              {registering ? "Create your OfferSecure workspace" : "Welcome back"}
+            </h1>
+            <p className="auth-subtitle">
+              {registering
+                ? "Inspect offer letters, verify cryptographic signatures, and share compensation on your terms."
+                : "Sign in to access your offer vault, verification reports, and pay passports."}
+            </p>
           </div>
-          <div className="pillar-card">
-            <strong>Field-Scoped Pay</strong>
-            Exact, ±10% range, or hidden fields with instant revocation.
-          </div>
-          <div className="pillar-card">
-            <strong>Ed25519 Signed</strong>
-            Cryptographic issuer verification and tamper-evident audit logs.
-          </div>
-        </div>
-      </section>
 
-      <section className="auth-card">
-        <p className="demo-note">
-          {firebaseEnabled
-            ? "Firebase Authentication is active. Every ID token is verified server-side before session issuance."
-            : copy.demo}
-        </p>
-        <h2>{registering ? "Create your workspace" : "Sign in to OfferSecure"}</h2>
-        <form onSubmit={submit}>
-          {registering && !firebaseEnabled && (
+          {googleSignInEnabled && (
             <>
-              <label htmlFor="auth-role">Workspace role</label>
-              <select
-                id="auth-role"
-                value={role}
-                onChange={(event) => setRole(event.target.value as "CANDIDATE" | "VERIFIER")}
+              <button
+                className="secondary google-btn"
+                type="button"
+                disabled={busy}
+                onClick={() => void continueWithGoogle()}
               >
-                <option value="CANDIDATE">Candidate — inspect offers &amp; share pay</option>
-                <option value="VERIFIER">Verifier — restricted sender checks</option>
-              </select>
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                  />
+                </svg>
+                Continue with Google
+              </button>
+              <div className="oauth-divider">
+                <span>or continue with email</span>
+              </div>
             </>
           )}
-          <label htmlFor="email">Work or personal email</label>
-          <input
-            id="email"
-            type="email"
-            autoComplete="email"
-            placeholder="you@domain.com"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-          <label htmlFor="password">Password (12+ characters)</label>
-          <input
-            id="password"
-            type="password"
-            autoComplete={registering ? "new-password" : "current-password"}
-            minLength={12}
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-          <button style={{ width: "100%" }} disabled={busy} type="submit">
-            {busy ? "Authenticating…" : registering ? "Create workspace" : "Continue"}
-          </button>
-        </form>
-        {message && <Alert message={message} variant="error" />}
-        <p style={{ marginTop: "1.1rem" }}>
-          <button
-            className="button-link"
-            type="button"
-            onClick={() => {
-              setRegistering(!registering);
-              setMessage("");
-            }}
-          >
-            {registering ? "Already have an account? Sign in" : "New to OfferSecure? Create an account"}
-          </button>
-        </p>
-        <small>
-          Privileged roles (HR Admin, Moderator, System Admin) are provisioned out-of-band.
-        </small>
-      </section>
-    </main>
+
+          <form className="auth-form" onSubmit={submit}>
+            {registering && !firebaseEnabled && (
+              <div className="auth-field">
+                <label htmlFor="auth-role">Workspace role</label>
+                <select
+                  id="auth-role"
+                  value={role}
+                  onChange={(event) => setRole(event.target.value as "CANDIDATE" | "VERIFIER")}
+                >
+                  <option value="CANDIDATE">Candidate — inspect offers &amp; share pay</option>
+                  <option value="VERIFIER">Verifier — restricted sender checks</option>
+                </select>
+              </div>
+            )}
+
+            <div className="auth-field">
+              <label htmlFor="email">Email address</label>
+              <input
+                id="email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@company.com"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            </div>
+
+            <div className="auth-field">
+              <div className="auth-label-row">
+                <label htmlFor="password">Password</label>
+                <button
+                  type="button"
+                  className="auth-visibility-btn"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              <input
+                id="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete={registering ? "new-password" : "current-password"}
+                placeholder={registering ? "Create a 12+ character passphrase" : "Enter your password"}
+                minLength={12}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              {registering && (
+                <div className="password-strength" aria-live="polite">
+                  <div className="password-strength-bars" aria-hidden="true">
+                    {[1, 2, 3, 4].map((step) => (
+                      <span
+                        key={step}
+                        className={`strength-bar ${
+                          strength.score >= step ? `strength-bar--${strength.tone}` : ""
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className={`strength-label strength-label--${strength.tone}`}>
+                    {strength.label}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <button className="auth-submit-btn" disabled={busy} type="submit">
+              {busy
+                ? "Authenticating…"
+                : registering
+                  ? "Create secure workspace"
+                  : "Sign in to workspace"}
+            </button>
+          </form>
+
+          {message && <Alert message={message} variant="error" />}
+
+          <div className="auth-trust-footer">
+            <span className="auth-lock-pill">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              {firebaseEnabled
+                ? "Firebase ID token verification active"
+                : "Argon2id hashed · HttpOnly refresh session"}
+            </span>
+            <p className="auth-role-note">
+              Privileged roles (HR Admin, Moderator, System Admin) are provisioned out-of-band.
+            </p>
+          </div>
+        </section>
+      </main>
+    </div>
   );
 }
 
@@ -477,12 +610,31 @@ function Offers({ token }: { token: string }): JSX.Element {
     }
   }
 
+  const items = data.data?.items ?? [];
+  const verifiedCount = items.filter((o) => o.trust_level === "GREEN").length;
+  const flaggedCount = items.filter((o) => o.trust_level === "YELLOW" || o.trust_level === "RED").length;
+
   return (
     <Page
       title="Offer vault"
       subtitle="Every document you upload or receive from an HR issuer is encrypted at rest and scoped strictly to your account."
       eyebrow="Private History"
     >
+      <div className="stats-row">
+        <div className="stat-card">
+          <span className="stat-label">Stored Offers</span>
+          <strong className="stat-value">{data.data ? items.length : "—"}</strong>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Verified Green</span>
+          <strong className="stat-value">{data.data ? verifiedCount : "—"}</strong>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">Needs Review / Flagged</span>
+          <strong className="stat-value">{data.data ? flaggedCount : "—"}</strong>
+        </div>
+      </div>
+
       <section className="panel">
         <h2>Stored offers</h2>
         {data.isPending && <LoadingSkeleton count={3} label="Loading your encrypted vault…" />}
@@ -554,8 +706,11 @@ function Offers({ token }: { token: string }): JSX.Element {
                 </button>
               )}
               <button className="secondary" type="button" onClick={() => inspect(offer.id)}>
-                {selected?.id === offer.id ? "Collapse" : "Inspect"}
+                {selected?.id === offer.id ? "Collapse" : "Quick inspect"}
               </button>
+              <Link className="secondary" to={`/offers/${offer.id}`}>
+                Full details
+              </Link>
             </div>
           </article>
         ))}
@@ -852,18 +1007,52 @@ function PublicShare(): JSX.Element {
 }
 
 function Report({ token }: { token: string }): JSX.Element {
+  const cache = useQueryClient();
   const offers = useQuery({
     queryKey: ["offers"],
     queryFn: () => api<{ items: Offer[] }>("/offers", token),
+  });
+  const myReports = useQuery({
+    queryKey: ["my-reports"],
+    queryFn: () => api<{ items: UserReport[] }>("/reports", token),
   });
   const [category, setCategory] = useState("payment scam");
   const [identifier, setIdentifier] = useState("");
   const [offerId, setOfferId] = useState("");
   const [description, setDescription] = useState("");
   const [evidence, setEvidence] = useState("");
+  const [appealDrafts, setAppealDrafts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
+
+  async function submitAppeal(reportId: string): Promise<void> {
+    const rationale = (appealDrafts[reportId] ?? "").trim();
+    if (rationale.length < 10) {
+      setFailure("Appeal rationale must be at least 10 characters.");
+      return;
+    }
+    setBusy(true);
+    setFailure("");
+    setNotice("");
+    try {
+      const updated = await api<{ id: string; status: string }>(
+        `/reports/${reportId}/appeal`,
+        token,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rationale }),
+        },
+      );
+      setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
+      await cache.invalidateQueries({ queryKey: ["my-reports"] });
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "Could not submit appeal.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -888,6 +1077,7 @@ function Report({ token }: { token: string }): JSX.Element {
       setDescription("");
       setEvidence("");
       setOfferId("");
+      await cache.invalidateQueries({ queryKey: ["my-reports"] });
     } catch (requestError) {
       setFailure(
         requestError instanceof Error ? requestError.message : "Could not file the report.",
@@ -968,6 +1158,51 @@ function Report({ token }: { token: string }): JSX.Element {
         </form>
         {notice && <Alert message={notice} variant="ok" />}
         {failure && <Alert message={failure} variant="error" />}
+      </section>
+
+      <section className="panel" style={{ marginTop: "1.5rem" }}>
+        <h2>My filed reports</h2>
+        {myReports.isPending && <LoadingSkeleton count={2} label="Loading your filed reports…" />}
+        {myReports.data && myReports.data.items.length === 0 && (
+          <p className="muted">You have not filed any fraud reports yet.</p>
+        )}
+        {myReports.data && myReports.data.items.length > 0 && (
+          <div className="stack-list">
+            {myReports.data.items.map((r) => (
+              <div className="list-row" key={r.id}>
+                <div>
+                  <strong>{r.category}</strong>
+                  <div className="muted">
+                    Filed {new Date(r.created_at).toLocaleDateString()} · <code>{r.id.slice(0, 8)}</code>
+                  </div>
+                </div>
+                <div className="row-actions">
+                  <span className="badge badge--yellow">{r.status}</span>
+                  {r.status === "BLACKLISTED" && (
+                    <div className="row-actions">
+                      <input
+                        aria-label={`Appeal rationale for ${r.id}`}
+                        placeholder="Appeal rationale (10+ chars)…"
+                        value={appealDrafts[r.id] ?? ""}
+                        onChange={(e) =>
+                          setAppealDrafts((prev) => ({ ...prev, [r.id]: e.target.value }))
+                        }
+                      />
+                      <button
+                        className="secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void submitAppeal(r.id)}
+                      >
+                        Appeal
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </Page>
   );
@@ -1051,374 +1286,6 @@ function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX
   );
 }
 
-function ModeratorQueue({ token, user }: { token: string; user: User }): JSX.Element {
-  const cache = useQueryClient();
-  const [message, setMessage] = useState("");
-  const [failure, setFailure] = useState("");
-  const [rationale, setRationale] = useState(
-    "Independent moderator reviewed evidence hash and lifecycle gates.",
-  );
-  const [review, setReview] = useState<{ id: string; narrative: string; evidence: string } | null>(
-    null,
-  );
-  const [audit, setAudit] = useState<AuditVerification | null>(null);
-  const [auditBusy, setAuditBusy] = useState(false);
-
-  const queue = useQuery({
-    queryKey: ["moderation"],
-    queryFn: () => api<{ items: ModerationReport[] }>("/moderation/reports", token),
-  });
-
-  async function transition(report: ModerationReport, target: string): Promise<void> {
-    setFailure("");
-    setMessage("");
-    try {
-      const result = await api<{ status: string }>(
-        `/moderation/reports/${report.id}/transition`,
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            target,
-            rationale: rationale.trim().length >= 10 ? rationale : `Moderator action: ${target}.`,
-            evidence_verified: target === "NOTICE_SENT" || report.evidence_verified,
-          }),
-        },
-      );
-      setMessage(`Report ${report.id.slice(0, 8)} transitioned to ${result.status}.`);
-      await cache.invalidateQueries({ queryKey: ["moderation"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Transition was not allowed.",
-      );
-    }
-  }
-
-  async function inspect(report: ModerationReport): Promise<void> {
-    setFailure("");
-    if (review?.id === report.id) {
-      setReview(null);
-      return;
-    }
-    try {
-      const detail = await api<{ narrative: string; evidence: string }>(
-        `/moderation/reports/${report.id}`,
-        token,
-      );
-      setReview({ id: report.id, ...detail });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Restricted material is unavailable.",
-      );
-    }
-  }
-
-  async function verifyAudit(): Promise<void> {
-    setAuditBusy(true);
-    setFailure("");
-    try {
-      const res = await api<AuditVerification>("/audit/verify", token);
-      setAudit(res);
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Audit verification failed.");
-    } finally {
-      setAuditBusy(false);
-    }
-  }
-
-  const next: Record<string, string> = {
-    REPORTED: "UNDER_REVIEW",
-    UNDER_REVIEW: "NOTICE_SENT",
-    NOTICE_SENT: "CONFIRMED",
-    CONFIRMED: "BLACKLISTED",
-  };
-
-  return (
-    <Page
-      title={user.role === "SYSTEM_ADMIN" ? "Trust, safety & audit" : "Moderation queue"}
-      subtitle="Restricted evidence is decrypted on demand and every state transition requires independent gates."
-      eyebrow="Governance"
-    >
-      <div className="stack">
-        {user.role === "SYSTEM_ADMIN" && (
-          <section className="panel panel--elevated">
-            <h2>Audit hash-chain integrity</h2>
-            <p className="muted">
-              Verify cryptographic continuity across every recorded security and moderation event.
-            </p>
-            <button type="button" disabled={auditBusy} onClick={verifyAudit}>
-              {auditBusy ? "Verifying chain…" : "Verify audit chain"}
-            </button>
-            {audit && (
-              <Alert
-                variant={audit.valid ? "ok" : "error"}
-                message={
-                  audit.valid
-                    ? `Audit chain verified (${audit.checked} entries intact).`
-                    : `Integrity break detected at entry ${audit.first_broken_id} (checked ${audit.checked}).`
-                }
-              />
-            )}
-          </section>
-        )}
-
-        <section className="panel">
-          <h2>Moderation queue</h2>
-          <p className="muted">
-            Acting as {user.email}. Opening restricted evidence is logged to the audit chain.
-          </p>
-          <label htmlFor="mod-rationale">Decision rationale (recorded in audit log)</label>
-          <input
-            id="mod-rationale"
-            minLength={10}
-            value={rationale}
-            onChange={(event) => setRationale(event.target.value)}
-          />
-          {queue.isPending && <p role="status">Loading restricted queue…</p>}
-          {queue.error && <Alert variant="error" message={queue.error.message} />}
-          {queue.data?.items.length === 0 && <p className="muted">No reports await review.</p>}
-          {queue.data?.items.map((report) => (
-            <article className="share-row" key={report.id}>
-              <div style={{ flex: 1 }}>
-                <div className="row-actions">
-                  <span className="badge badge--neutral">{report.status}</span>
-                  <strong>{report.category}</strong>
-                </div>
-                <small>
-                  Evidence SHA-256: <code>{report.evidence_hash.slice(0, 16)}…</code> · verified:{" "}
-                  {report.evidence_verified ? "yes" : "no"}
-                </small>
-                {review?.id === report.id && (
-                  <div className="restricted-evidence">
-                    <strong>Restricted review material</strong>
-                    <p>{review.narrative}</p>
-                    <pre>{review.evidence}</pre>
-                  </div>
-                )}
-              </div>
-              <div className="row-actions">
-                <button className="secondary" type="button" onClick={() => inspect(report)}>
-                  {review?.id === report.id ? "Hide material" : "Review material"}
-                </button>
-                {next[report.status] && (
-                  <button type="button" onClick={() => transition(report, next[report.status])}>
-                    Move to {next[report.status].replace("_", " ")}
-                  </button>
-                )}
-                {report.status !== "DISMISSED" && (
-                  <button
-                    className="danger"
-                    type="button"
-                    onClick={() => transition(report, "DISMISSED")}
-                  >
-                    Dismiss
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
-          {message && <Alert message={message} variant="ok" />}
-          {failure && <Alert message={failure} variant="error" />}
-        </section>
-      </div>
-    </Page>
-  );
-}
-
-function IssuerWorkspace({ token }: { token: string }): JSX.Element {
-  const cache = useQueryClient();
-  const [candidateId, setCandidateId] = useState("");
-  const [title, setTitle] = useState("");
-  const [baseMinor, setBaseMinor] = useState("");
-  const [currency, setCurrency] = useState("INR");
-  const [verifyUrl, setVerifyUrl] = useState("");
-  const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const issued = useQuery({
-    queryKey: ["issued-offers"],
-    queryFn: () => api<{ items: IssuedOffer[] }>("/issuer/offers", token),
-  });
-
-  async function issue(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    setFailure("");
-    setNotice("");
-    setVerifyUrl("");
-    setBusy(true);
-    try {
-      const result = await api<{ id: string; verify_path: string; note: string }>(
-        "/issuer/offers",
-        token,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            candidate_user_id: candidateId.trim(),
-            title,
-            base_minor: Number(baseMinor),
-            currency,
-          }),
-        },
-      );
-      setVerifyUrl(`${window.location.origin}${result.verify_path}`);
-      setNotice(`Signed offer issued. ${result.note}`);
-      setTitle("");
-      setBaseMinor("");
-      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
-    } catch (requestError) {
-      setFailure(
-        requestError instanceof Error ? requestError.message : "Could not issue the offer.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function revoke(offerId: string): Promise<void> {
-    setFailure("");
-    try {
-      await api(`/issuer/offers/${offerId}/revoke`, token, { method: "POST" });
-      setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
-      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
-    } catch (err) {
-      setFailure(err instanceof Error ? err.message : "Could not revoke offer.");
-    }
-  }
-
-  return (
-    <Page
-      title="Issuer console"
-      subtitle="Sign authoritative offers with your company’s Ed25519 key and revoke them instantly if withdrawn."
-      eyebrow="HR Administration"
-    >
-      <div className="grid grid--bento">
-        <section className="panel panel--elevated">
-          <h2>Issue signed offer</h2>
-          <form onSubmit={issue}>
-            <label htmlFor="candidate-id">Candidate User ID (UUID)</label>
-            <input
-              id="candidate-id"
-              required
-              minLength={36}
-              maxLength={36}
-              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-              value={candidateId}
-              onChange={(event) => setCandidateId(event.target.value)}
-            />
-            <label htmlFor="offer-title">Role title</label>
-            <input
-              id="offer-title"
-              required
-              minLength={2}
-              maxLength={120}
-              placeholder="Senior Software Engineer"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-            <div className="field-grid">
-              <div>
-                <label htmlFor="base-minor">Annual base (minor units)</label>
-                <input
-                  id="base-minor"
-                  type="number"
-                  required
-                  min="0"
-                  max="10000000000"
-                  inputMode="numeric"
-                  value={baseMinor}
-                  onChange={(event) => setBaseMinor(event.target.value)}
-                />
-              </div>
-              <div>
-                <label htmlFor="issue-currency">Currency</label>
-                <select
-                  id="issue-currency"
-                  value={currency}
-                  onChange={(event) => setCurrency(event.target.value)}
-                >
-                  <option>INR</option>
-                  <option>USD</option>
-                  <option>EUR</option>
-                  <option>GBP</option>
-                </select>
-              </div>
-            </div>
-            <p className="muted">
-              Example: ₹1,800,000 INR is entered as <code>180000000</code> paise. Domain ownership
-              and signer key status are enforced server-side.
-            </p>
-            <button disabled={busy} type="submit">
-              {busy ? "Signing record…" : "Sign & issue offer"}
-            </button>
-          </form>
-          {notice && <Alert message={notice} variant="ok" />}
-          {verifyUrl && (
-            <div className="detail-box">
-              <p>
-                <strong>Public verification URL:</strong>{" "}
-                <a href={verifyUrl} target="_blank" rel="noreferrer">
-                  {verifyUrl}
-                </a>
-              </p>
-              <CopyButton value={verifyUrl} label="Copy verification link" />
-            </div>
-          )}
-          {failure && <Alert message={failure} variant="error" />}
-        </section>
-
-        <section className="panel">
-          <h2>Company issued offers</h2>
-          {issued.isPending && <p>Loading issued records…</p>}
-          {issued.data?.items.length === 0 && (
-            <p className="muted">No offers have been issued by your company yet.</p>
-          )}
-          {issued.data?.items.map((item) => (
-            <article className="share-row" key={item.id}>
-              <div>
-                <div className="row-actions">
-                  <span
-                    className={`badge ${item.state === "REVOKED" ? "badge--red" : "badge--green"}`}
-                  >
-                    {item.state}
-                  </span>
-                  <strong>{item.title}</strong>
-                </div>
-                <small>
-                  {item.issued_at
-                    ? `Issued ${new Date(item.issued_at).toLocaleDateString()}`
-                    : "Issued"}
-                  {item.verify_path && (
-                    <>
-                      {" "}
-                      · <Link to={item.verify_path}>Public status</Link>
-                    </>
-                  )}
-                </small>
-              </div>
-              <div className="row-actions">
-                {item.verify_path && (
-                  <CopyButton
-                    value={`${window.location.origin}${item.verify_path}`}
-                    label="Copy link"
-                  />
-                )}
-                {item.state !== "REVOKED" && (
-                  <button className="danger" type="button" onClick={() => revoke(item.id)}>
-                    Revoke
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
-        </section>
-      </div>
-    </Page>
-  );
-}
-
 function VerifierWorkspace({ token }: { token: string }): JSX.Element {
   const [identifier, setIdentifier] = useState("");
   const [matches, setMatches] = useState<Array<{
@@ -1496,10 +1363,10 @@ function VerifierWorkspace({ token }: { token: string }): JSX.Element {
 
 function RoleScreen({ user, token }: { user: User; token: string }): JSX.Element {
   if (user.role === "MODERATOR" || user.role === "SYSTEM_ADMIN") {
-    return <ModeratorQueue token={token} user={user} />;
+    return <ModeratorDashboard token={token} user={user} />;
   }
   if (user.role === "HR_ADMIN") {
-    return <IssuerWorkspace token={token} />;
+    return <IssuerDashboard token={token} />;
   }
   if (user.role === "VERIFIER") {
     return <VerifierWorkspace token={token} />;
@@ -1615,6 +1482,8 @@ function Workspace({
                     : copy.nav.moderation}
               </NavLink>
             )}
+            {user.role === "SYSTEM_ADMIN" && <NavLink to="/admin">System Admin</NavLink>}
+            <NavLink to="/account">Sessions &amp; Security</NavLink>
           </nav>
         </div>
 
@@ -1651,6 +1520,16 @@ function Workspace({
           }
         />
         <Route
+          path="/offers/:offerId"
+          element={
+            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
+              <OfferDetailPage token={token} />
+            ) : (
+              <Navigate to="/workspace" />
+            )
+          }
+        />
+        <Route
           path="/passport"
           element={user.role === "CANDIDATE" ? <Passport token={token} /> : <Navigate to="/workspace" />}
         />
@@ -1659,6 +1538,14 @@ function Workspace({
           element={user.role === "CANDIDATE" ? <Report token={token} /> : <Navigate to="/workspace" />}
         />
         <Route path="/workspace" element={<RoleScreen user={user} token={token} />} />
+        <Route
+          path="/admin"
+          element={user.role === "SYSTEM_ADMIN" ? <AdminDashboard token={token} /> : <Navigate to="/workspace" />}
+        />
+        <Route
+          path="/account"
+          element={<AccountSettings token={token} user={user} onSignOut={() => void logout()} />}
+        />
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </div>
@@ -1680,10 +1567,16 @@ function RootApp(): JSX.Element {
     };
   }, []);
 
-  return session ? (
-    <Workspace token={session.token} user={session.user} signOut={() => setSession(null)} />
-  ) : (
-    <Auth onReady={(token, user) => setSession({ token, user })} />
+  if (session) {
+    return <Workspace token={session.token} user={session.user} signOut={() => setSession(null)} />;
+  }
+
+  return (
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/login" element={<Auth onReady={(token, user) => setSession({ token, user })} />} />
+      <Route path="*" element={<Navigate to="/" />} />
+    </Routes>
   );
 }
 
