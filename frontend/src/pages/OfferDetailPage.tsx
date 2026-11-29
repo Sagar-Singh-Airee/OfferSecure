@@ -247,6 +247,17 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
                 {String(parsed.issue_date ?? "—")} / {String(parsed.joining_date ?? "—")}
               </dd>
             </div>
+            {(parsed.extraction_method !== undefined || parsed.ocr_status !== undefined) && (
+              <div className="kv-item">
+                <dt>Document Extraction</dt>
+                <dd>
+                  {String(parsed.extraction_method ?? "text")}
+                  {parsed.ocr_status && parsed.ocr_status !== "NOT_NEEDED"
+                    ? ` · OCR: ${String(parsed.ocr_status)}`
+                    : ""}
+                </dd>
+              </div>
+            )}
           </dl>
           {missingFields.length > 0 && (
             <Alert

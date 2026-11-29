@@ -219,3 +219,36 @@ export function requestOrigin(req: Request): string {
   const host = req.headers.host || "localhost:3000";
   return `${proto}://${host}`;
 }
+
+export function assertSameOrigin(req: Request, settings: AppSettings): void {
+  const secFetchSite = req.headers["sec-fetch-site"];
+  const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  const refererHeader = typeof req.headers.referer === "string" ? req.headers.referer : "";
+  const rawCandidate = originHeader || refererHeader;
+
+  if (!rawCandidate) {
+    if (secFetchSite === "cross-site") {
+      throw new DomainError(403, "Origin rejected", "Cross-origin cookie request denied.");
+    }
+    return;
+  }
+
+  let candidateOrigin: string;
+  try {
+    candidateOrigin = new URL(rawCandidate).origin.toLowerCase();
+  } catch {
+    throw new DomainError(403, "Origin rejected", "Malformed request origin.");
+  }
+
+  const host = (req.headers.host || "").toLowerCase();
+  const allowed = new Set<string>(settings.corsOrigins.map((o) => o.toLowerCase()));
+  if (host) {
+    allowed.add(`http://${host}`);
+    allowed.add(`https://${host}`);
+  }
+  allowed.add(requestOrigin(req).toLowerCase());
+
+  if (!allowed.has(candidateOrigin)) {
+    throw new DomainError(403, "Origin rejected", "Cross-origin cookie request denied.");
+  }
+}

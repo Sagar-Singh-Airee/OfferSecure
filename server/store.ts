@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppSettings } from "./config.js";
-import { encrypt, generateEd25519KeyPair, hashPassword, randomToken } from "./crypto.js";
+import { encryptEnvelope, generateEd25519KeyPair, hashPassword, randomToken } from "./crypto.js";
 import type {
   BlacklistState,
   ConsentState,
@@ -223,6 +223,9 @@ export class AppStore {
   private dataFilePath: string;
   private walCount = 0;
   private compactTimer: NodeJS.Immediate | null = null;
+  private pendingWalLines: string[] = [];
+  private walChain: Promise<void> = Promise.resolve();
+  private walDirReady = false;
 
   constructor(dataFilePath = ":memory:") {
     this.dataFilePath = dataFilePath;
@@ -680,16 +683,51 @@ export class AppStore {
 
   private appendWal(entry: WalEntry): void {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") return;
-    const dir = path.dirname(this.dataFilePath);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(this.walFilePath, `${JSON.stringify(entry)}\n`, "utf8");
+    this.pendingWalLines.push(`${JSON.stringify(entry)}\n`);
     this.walCount += 1;
+    if (this.pendingWalLines.length === 1) {
+      this.walChain = this.walChain
+        .then(() => this.drainPendingWalAsync())
+        .catch((err) => {
+          console.error("Failed async WAL append:", err);
+        });
+    }
     if (this.walCount >= WAL_COMPACT_THRESHOLD && !this.compactTimer) {
       this.compactTimer = setImmediate(() => {
         this.compactTimer = null;
         this.compactSnapshotSync();
       });
     }
+  }
+
+  private async drainPendingWalAsync(): Promise<void> {
+    if (!this.dataFilePath || this.dataFilePath === ":memory:") {
+      this.pendingWalLines = [];
+      return;
+    }
+    while (this.pendingWalLines.length > 0) {
+      const batch = this.pendingWalLines.splice(0).join("");
+      if (!this.walDirReady) {
+        await fs.promises.mkdir(path.dirname(this.dataFilePath), { recursive: true });
+        this.walDirReady = true;
+      }
+      await fs.promises.appendFile(this.walFilePath, batch, "utf8");
+    }
+  }
+
+  async flushAsync(): Promise<void> {
+    if (this.compactTimer) {
+      clearImmediate(this.compactTimer);
+      this.compactTimer = null;
+    }
+    if (this.pendingWalLines.length > 0) {
+      this.walChain = this.walChain
+        .then(() => this.drainPendingWalAsync())
+        .catch((err) => {
+          console.error("Failed async WAL flush:", err);
+        });
+    }
+    await this.walChain;
   }
 
   save(): void {
@@ -710,8 +748,10 @@ export class AppStore {
 
   compactSnapshotSync(): void {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") return;
+    this.pendingWalLines = [];
     const dir = path.dirname(this.dataFilePath);
     fs.mkdirSync(dir, { recursive: true });
+    this.walDirReady = true;
     const snapshot: SerializedSnapshot = {
       version: 2,
       users: Array.from(this.users.values()).map((u) => this.serializeUser(u)),
@@ -836,7 +876,7 @@ export class AppStore {
         name: "Acme Corp",
         domain: "acme.com",
         public_key: publicKey,
-        encrypted_private_key: encrypt(privateKey, settings.masterKeyBytes, Buffer.from("acme.com")),
+        encrypted_private_key: encryptEnvelope(privateKey, settings, Buffer.from("acme.com")),
         key_revoked: false,
         key_version: 1,
         previous_public_keys: [],

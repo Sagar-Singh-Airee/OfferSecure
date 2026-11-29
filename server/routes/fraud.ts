@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
-import { decrypt, encrypt } from "../crypto.js";
+import { decryptEnvelope, encryptEnvelope } from "../crypto.js";
 import { DomainError, transitionBlacklist, type BlacklistState } from "../domain.js";
 import {
   assertModerator,
@@ -56,8 +56,8 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
       offer_id: offer_id ?? null,
       category,
       description: "Restricted narrative (encrypted)",
-      encrypted_description: encrypt(Buffer.from(description, "utf8"), settings.masterKeyBytes, Buffer.from(user.id)),
-      encrypted_evidence: encrypt(Buffer.from(evidence, "utf8"), settings.masterKeyBytes, Buffer.from(user.id)),
+      encrypted_description: encryptEnvelope(Buffer.from(description, "utf8"), settings, Buffer.from(user.id)),
+      encrypted_evidence: encryptEnvelope(Buffer.from(evidence, "utf8"), settings, Buffer.from(user.id)),
       evidence_hash: evidenceHash,
       status: "REPORTED",
       identifier_hash: identifierHash,
@@ -178,8 +178,8 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
       id: report.id,
       status: report.status,
       category: report.category,
-      narrative: decrypt(report.encrypted_description, settings.masterKeyBytes, aad).toString("utf8"),
-      evidence: decrypt(report.encrypted_evidence, settings.masterKeyBytes, aad).toString("utf8"),
+      narrative: decryptEnvelope(report.encrypted_description, settings, aad).toString("utf8"),
+      evidence: decryptEnvelope(report.encrypted_evidence, settings, aad).toString("utf8"),
       evidence_hash: report.evidence_hash,
       evidence_verified: report.evidence_verified,
       notice_sent_at: report.notice_sent_at ? report.notice_sent_at.toISOString() : undefined,

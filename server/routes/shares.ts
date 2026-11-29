@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
-import { decrypt, encrypt, randomToken, tokenHash } from "../crypto.js";
+import { decryptEnvelope, encryptEnvelope, randomToken, tokenHash } from "../crypto.js";
 import { consentIsActive, DomainError, transitionConsent } from "../domain.js";
 import { getOwnedOffer, requireRoles } from "../http.js";
 import type { AppStore } from "../store.js";
@@ -58,9 +58,9 @@ export function createSharesRouter(settings: AppSettings, appStore: AppStore): e
       offer_id: offer.id,
       recipient,
       fields_json: JSON.stringify(fieldMap),
-      encrypted_values: encrypt(
+      encrypted_values: encryptEnvelope(
         Buffer.from(JSON.stringify(rawValues), "utf8"),
-        settings.masterKeyBytes,
+        settings,
         Buffer.from(user.id),
       ),
       token_hash: tokenHash(token),
@@ -108,7 +108,7 @@ export function createSharesRouter(settings: AppSettings, appStore: AppStore): e
       throw new DomainError(410, "Share unavailable", "This share has expired, been revoked, or reached its view limit.");
     }
     const values = JSON.parse(
-      decrypt(consent.encrypted_values, settings.masterKeyBytes, Buffer.from(consent.owner_id)).toString("utf8"),
+      decryptEnvelope(consent.encrypted_values, settings, Buffer.from(consent.owner_id)).toString("utf8"),
     ) as Record<string, unknown>;
     const fields = JSON.parse(consent.fields_json) as Record<string, string>;
     const disclosed: Record<string, unknown> = {};

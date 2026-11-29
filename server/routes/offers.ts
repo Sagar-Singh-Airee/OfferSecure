@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import type { AppSettings } from "../config.js";
-import { encrypt } from "../crypto.js";
+import { encryptEnvelope } from "../crypto.js";
+import { runOptionalOcr } from "../ocr.js";
 import {
   assess,
   DomainError,
@@ -41,54 +42,69 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     limits: { fileSize: settings.uploadMaxBytes + 1 },
   });
 
-  router.post("/offers", upload.single("file"), (req: Request, res: Response) => {
-    const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
-    const file = req.file;
-    if (!file) {
-      throw new DomainError(422, "Invalid upload", "No file was uploaded.");
+  router.post("/offers", upload.single("file"), async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+      const file = req.file;
+      if (!file) {
+        throw new DomainError(422, "Invalid upload", "No file was uploaded.");
+      }
+      const validated = validateUpload(file.buffer, settings.uploadMaxBytes);
+      const extracted = extractOfferText(validated.content, validated.mediaType);
+      const ocr = await runOptionalOcr(
+        validated.content,
+        validated.mediaType,
+        extracted.readableLength,
+        settings,
+      );
+      const text = ocr.status === "COMPLETED" && ocr.text ? ocr.text : extracted.text;
+      const effectiveMethod = ocr.status === "COMPLETED" ? ocr.provider : extracted.method;
+      const effectiveChars =
+        ocr.status === "COMPLETED" ? text.replace(/\s+/g, "").length : extracted.readableLength;
+      const fingerprint = sha256Fingerprint(text);
+      const simhash = simhash64(text);
+      const bands = lshBands(simhash);
+      const parsed = {
+        ...parsedFields(text),
+        extraction_method: effectiveMethod,
+        extraction_chars: effectiveChars,
+        ocr_status: ocr.status,
+      };
+      const offer: Offer = {
+        id: crypto.randomUUID(),
+        owner_id: user.id,
+        company_id: null,
+        public_id: null,
+        filename: safeExtension(file.originalname || "upload"),
+        encrypted_blob: encryptEnvelope(validated.content, settings, Buffer.from(user.id)),
+        fingerprint,
+        simhash,
+        simhash_bands: bands,
+        state: "PARSED",
+        trust_level: null,
+        risk_score: null,
+        parsed_json: JSON.stringify(parsed),
+        assessment_json: "{}",
+        issuer_signature: null,
+        issued_at: null,
+        revoked_at: null,
+        created_at: new Date(),
+      };
+      appStore.addOffer(offer);
+      appStore.appendAudit(user.id, "offer.uploaded", {
+        offer_id: offer.id,
+        fingerprint,
+        extraction_method: effectiveMethod,
+        ocr_status: ocr.status,
+      });
+      res.status(201).json({
+        id: offer.id,
+        state: offer.state,
+        message: "Parsed. Run risk assessment to continue.",
+      });
+    } catch (err) {
+      next(err);
     }
-    const validated = validateUpload(file.buffer, settings.uploadMaxBytes);
-    const extracted = extractOfferText(validated.content, validated.mediaType);
-    const text = extracted.text;
-    const fingerprint = sha256Fingerprint(text);
-    const simhash = simhash64(text);
-    const bands = lshBands(simhash);
-    const parsed = {
-      ...parsedFields(text),
-      extraction_method: extracted.method,
-      extraction_chars: extracted.readableLength,
-    };
-    const offer: Offer = {
-      id: crypto.randomUUID(),
-      owner_id: user.id,
-      company_id: null,
-      public_id: null,
-      filename: safeExtension(file.originalname || "upload"),
-      encrypted_blob: encrypt(validated.content, settings.masterKeyBytes, Buffer.from(user.id)),
-      fingerprint,
-      simhash,
-      simhash_bands: bands,
-      state: "PARSED",
-      trust_level: null,
-      risk_score: null,
-      parsed_json: JSON.stringify(parsed),
-      assessment_json: "{}",
-      issuer_signature: null,
-      issued_at: null,
-      revoked_at: null,
-      created_at: new Date(),
-    };
-    appStore.addOffer(offer);
-    appStore.appendAudit(user.id, "offer.uploaded", {
-      offer_id: offer.id,
-      fingerprint,
-      extraction_method: extracted.method,
-    });
-    res.status(201).json({
-      id: offer.id,
-      state: offer.state,
-      message: "Parsed. Run risk assessment to continue.",
-    });
   });
 
   router.get("/offers", (req: Request, res: Response) => {
@@ -179,13 +195,14 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     }
 
     if (typeof parsed.extraction_chars === "number" && parsed.extraction_chars < 20 && !offer.issuer_signature) {
+      const ocrStatus = typeof parsed.ocr_status === "string" ? parsed.ocr_status : "UNAVAILABLE";
       signals.push({
         name: "document_readability",
         weight: 15,
         level: "RISK",
-        evidence: String(parsed.extraction_chars),
+        evidence: `${parsed.extraction_chars} chars (OCR: ${ocrStatus})`,
         explanation:
-          "Little or no machine-readable text could be extracted; upload a text-selectable PDF for full verification.",
+          "Little or no machine-readable text could be extracted; upload a text-selectable PDF or configure external OCR for scanned documents.",
       });
     }
 

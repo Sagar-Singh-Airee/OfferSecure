@@ -19,7 +19,7 @@ export function createApiRouter(settings: AppSettings, appStore: AppStore = stor
     const p = req.path;
     const ip = req.ip || req.socket.remoteAddress || "unknown";
     let bucket: [string, number] | null = null;
-    if (["/auth/login", "/auth/register", "/auth/firebase/exchange", "/auth/refresh"].includes(p)) {
+    if (["/auth/login", "/auth/register", "/auth/firebase/exchange", "/auth/refresh", "/auth/session"].includes(p)) {
       bucket = ["auth", settings.authRateLimitPerMinute];
     } else if (
       p.startsWith("/verify/") &&

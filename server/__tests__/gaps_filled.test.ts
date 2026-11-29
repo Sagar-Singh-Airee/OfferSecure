@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -5,8 +6,10 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createExpressApp } from "../app.js";
-import { getSettings } from "../config.js";
+import { buildKeyRing, getSettings } from "../config.js";
+import { decryptEnvelope, encrypt, encryptEnvelope } from "../crypto.js";
 import { extractOfferText, parsedFields } from "../domain.js";
+import { runOptionalOcr } from "../ocr.js";
 import { AppStore } from "../store.js";
 
 function buildCompressedPdf(contentStream: string): Buffer {
@@ -76,9 +79,10 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
       await s1.seedDemoData(settings);
       // Force initial snapshot compaction
       s1.compactSnapshotSync();
-      // Append more WAL entries WITHOUT compacting snapshot
+      // Append more WAL entries WITHOUT compacting snapshot and await async queue drain
       s1.appendAudit(null, "wal.delta.one", { step: "1" });
       s1.appendAudit(null, "wal.delta.two", { step: "2" });
+      await s1.flushAsync();
 
       // Simulate cold restart replaying snapshot + trailing WAL
       const s2 = new AppStore(dbFile);
@@ -264,5 +268,102 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
       expect(verifyRes.trust_level).toBe("RED");
       expect(verifyRes.reasons.some((r) => r.toLowerCase().includes("blacklisted"))).toBe(true);
     });
+
+    it("returns 200 on GET /auth/session and enforces same-origin CSRF checks on cookie endpoints", async () => {
+      // Unauthenticated browser check never throws 401/404
+      const anonSession = await fetch(`${baseUrl}/auth/session`);
+      expect(anonSession.status).toBe(200);
+      expect((await anonSession.json()) as { authenticated: boolean }).toEqual({ authenticated: false });
+
+      // Cross-origin request is rejected with 403
+      const csrfRefresh = await fetch(`${baseUrl}/auth/session`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(csrfRefresh.status).toBe(403);
+
+      const csrfPost = await fetch(`${baseUrl}/auth/refresh`, {
+        method: "POST",
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(csrfPost.status).toBe(403);
+
+      // Valid login -> cookie -> GET /auth/session rotates refresh token & restores user
+      const loginRes = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "alice@example.test", password: "demo-password-change-me" }),
+      });
+      const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+      const restored = await fetch(`${baseUrl}/auth/session`, {
+        headers: { Cookie: cookie, Origin: baseUrl },
+      });
+      expect(restored.status).toBe(200);
+      const restoredJson = (await restored.json()) as {
+        authenticated: boolean;
+        access_token?: string;
+        user?: { email: string };
+      };
+      expect(restoredJson.authenticated).toBe(true);
+      expect(restoredJson.access_token).toBeTruthy();
+      expect(restoredJson.user?.email).toBe("alice@example.test");
+    });
+  });
+
+  it("supports OS2 master key-ring rotation while decrypting legacy v1 and rotated historical keys", () => {
+    const k1 = crypto.randomBytes(32);
+    const k2 = crypto.randomBytes(32);
+    const aad = Buffer.from("user-aad-1", "utf8");
+
+    // Legacy v1 ciphertext (no OS2 header)
+    const legacyCipher = encrypt(Buffer.from("legacy-secret", "utf8"), k1, aad);
+
+    // Key ring v1 active
+    const ringV1 = buildKeyRing(k1, `k1:${k1.toString("base64url")}`, "k1");
+    const cipherK1 = encryptEnvelope(
+      Buffer.from("k1-secret", "utf8"),
+      { activeKeyId: ringV1.activeKeyId, keyRing: ringV1.keyRing, masterKeyBytes: k1 },
+      aad,
+    );
+
+    // Rotate active key to k2 while retaining k1 in ring
+    const ringRotated = buildKeyRing(
+      k1,
+      `k2:${k2.toString("base64url")},k1:${k1.toString("base64url")}`,
+      "k2",
+    );
+    expect(ringRotated.activeKeyId).toBe("k2");
+    const settingsRotated = { activeKeyId: ringRotated.activeKeyId, keyRing: ringRotated.keyRing, masterKeyBytes: k2 };
+    const cipherK2 = encryptEnvelope(Buffer.from("k2-secret", "utf8"), settingsRotated, aad);
+
+    expect(decryptEnvelope(legacyCipher, settingsRotated, aad).toString("utf8")).toBe("legacy-secret");
+    expect(decryptEnvelope(cipherK1, settingsRotated, aad).toString("utf8")).toBe("k1-secret");
+    expect(decryptEnvelope(cipherK2, settingsRotated, aad).toString("utf8")).toBe("k2-secret");
+    expect(() => decryptEnvelope(cipherK2, settingsRotated, Buffer.from("wrong-aad"))).toThrow();
+  });
+
+  it("handles optional OCR extraction gracefully across readable docs, unconfigured scans, and OCR endpoint responses", async () => {
+    const readable = await runOptionalOcr(Buffer.from("hello", "utf8"), "text/plain", 40, {
+      googleCloudOcrEndpoint: "",
+    });
+    expect(readable.status).toBe("NOT_NEEDED");
+
+    const blankScan = await runOptionalOcr(Buffer.from("binary-scan"), "image/png", 0, {
+      googleCloudOcrEndpoint: "",
+    });
+    expect(blankScan.status).toBe("UNAVAILABLE");
+
+    const completed = await runOptionalOcr(
+      Buffer.from("binary-scan"),
+      "image/png",
+      0,
+      { googleCloudOcrEndpoint: "https://ocr.internal.test/extract" },
+      async () =>
+        new Response(JSON.stringify({ text: "Employer: Acme Corp Base Salary: INR 2400000" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    expect(completed.status).toBe("COMPLETED");
+    expect(completed.text).toContain("Acme Corp");
   });
 });

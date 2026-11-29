@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import express, { type NextFunction, type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
-import { decrypt, encrypt, generateEd25519KeyPair, randomToken, signEd25519 } from "../crypto.js";
+import { decryptEnvelope, encryptEnvelope, generateEd25519KeyPair, randomToken, signEd25519 } from "../crypto.js";
 import { DomainError, renderOfferPdf, renderVerificationQrSvg } from "../domain.js";
 import {
   canonicalOfferPayload,
@@ -70,7 +70,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
       name,
       domain: normDomain,
       public_key: publicKey,
-      encrypted_private_key: encrypt(privateKey, settings.masterKeyBytes, Buffer.from(normDomain)),
+      encrypted_private_key: encryptEnvelope(privateKey, settings, Buffer.from(normDomain)),
       key_revoked: false,
       key_version: 1,
       previous_public_keys: [],
@@ -187,7 +187,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
     company.previous_public_keys = archived;
     company.key_version = currentVersion + 1;
     company.public_key = publicKey;
-    company.encrypted_private_key = encrypt(privateKey, settings.masterKeyBytes, Buffer.from(company.domain));
+    company.encrypted_private_key = encryptEnvelope(privateKey, settings, Buffer.from(company.domain));
     company.key_revoked = false;
     appStore.saveCompany(company);
     appStore.appendAudit(user.id, "company.key_rotated", {
@@ -281,7 +281,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
       revoked_at: null,
       created_at: now,
     };
-    const privDer = decrypt(company.encrypted_private_key, settings.masterKeyBytes, Buffer.from(company.domain));
+    const privDer = decryptEnvelope(company.encrypted_private_key, settings, Buffer.from(company.domain));
     offer.issuer_signature = signEd25519(privDer, canonicalOfferPayload(offer));
     appStore.addOffer(offer);
     appStore.appendAudit(user.id, "offer.issued", {

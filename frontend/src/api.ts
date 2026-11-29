@@ -165,3 +165,25 @@ export async function api<T>(path: string, token?: string, init?: RequestInit): 
   }
   return response.status === 204 ? (undefined as T) : ((await response.json()) as Promise<T>);
 }
+
+const SESSION_HINT_KEY = "offersecure_session_hint";
+
+export function getSessionHint(): boolean {
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setSessionHint(active: boolean): void {
+  try {
+    if (active) {
+      window.localStorage.setItem(SESSION_HINT_KEY, "1");
+    } else {
+      window.localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+}

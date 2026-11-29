@@ -13,6 +13,10 @@ export interface AppSettings {
   env: string;
   jwtSecret: string;
   masterKeyBytes: Buffer;
+  activeKeyId: string;
+  keyRing: Map<string, Buffer>;
+  corsOrigins: string[];
+  googleCloudOcrEndpoint: string;
   dataFilePath: string;
   accessTokenMinutes: number;
   refreshTokenDays: number;
@@ -28,6 +32,42 @@ export interface AppSettings {
   cookieSecureOverride: boolean | null;
 }
 
+export function buildKeyRing(
+  masterKeyBytes: Buffer,
+  masterKeysEnv = "",
+  preferredActiveId = "",
+): { activeKeyId: string; keyRing: Map<string, Buffer> } {
+  const keyRing = new Map<string, Buffer>();
+  let firstParsedId = "";
+
+  for (const rawEntry of masterKeysEnv.split(",")) {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf(":");
+    if (sep <= 0) continue;
+    const keyId = trimmed.slice(0, sep).trim();
+    const keyVal = trimmed.slice(sep + 1).trim();
+    if (!keyId || Buffer.byteLength(keyId, "utf8") > 64) continue;
+    const decoded = decodeBase64Url(keyVal);
+    if (decoded.length < 32) continue;
+    keyRing.set(keyId, decoded.subarray(0, 32));
+    if (!firstParsedId) {
+      firstParsedId = keyId;
+    }
+  }
+
+  if (!keyRing.has("v1")) {
+    keyRing.set("v1", masterKeyBytes);
+  }
+
+  const activeKeyId =
+    preferredActiveId && keyRing.has(preferredActiveId)
+      ? preferredActiveId
+      : firstParsedId || "v1";
+
+  return { activeKeyId, keyRing };
+}
+
 export function getSettings(): AppSettings {
   const env = (process.env.ENV || "demo").toLowerCase();
   const isProdStrict = env === "production";
@@ -38,17 +78,29 @@ export function getSettings(): AppSettings {
   }
 
   const masterKeyRaw = process.env.MASTER_KEY || DEFAULT_MASTER_KEY;
-  if (isProdStrict && masterKeyRaw === DEFAULT_MASTER_KEY) {
-    throw new Error("ENV=production requires a non-default 32-byte base64url MASTER_KEY.");
+  const masterKeysEnv = process.env.MASTER_KEYS || "";
+  if (isProdStrict && masterKeyRaw === DEFAULT_MASTER_KEY && !masterKeysEnv.trim()) {
+    throw new Error("ENV=production requires a non-default 32-byte base64url MASTER_KEY or MASTER_KEYS.");
   }
   const decodedKey = decodeBase64Url(masterKeyRaw);
-  if (isProdStrict && decodedKey.length < 32) {
+  if (isProdStrict && !masterKeysEnv.trim() && decodedKey.length < 32) {
     throw new Error("MASTER_KEY must decode to at least 32 bytes in production.");
   }
-  const masterKeyBytes =
+  const baseKeyBytes =
     decodedKey.length >= 32
       ? decodedKey.subarray(0, 32)
       : decodeBase64Url(DEFAULT_MASTER_KEY).subarray(0, 32);
+
+  const { activeKeyId, keyRing } = buildKeyRing(
+    baseKeyBytes,
+    masterKeysEnv,
+    (process.env.MASTER_KEY_ID || "").trim(),
+  );
+  const activeKeyBytes = keyRing.get(activeKeyId) ?? baseKeyBytes;
+
+  if (isProdStrict && masterKeysEnv.trim() && activeKeyId === "v1" && masterKeyRaw === DEFAULT_MASTER_KEY) {
+    throw new Error("ENV=production requires at least one valid 32-byte key in MASTER_KEYS.");
+  }
 
   const cookieSecureEnv = process.env.COOKIE_SECURE;
   const cookieSecureOverride =
@@ -58,10 +110,19 @@ export function getSettings(): AppSettings {
     process.env.OFFERSECURE_DATA_FILE ||
     path.resolve(process.cwd(), ".data", "offersecure-store.json");
 
+  const corsOrigins = (process.env.CORS_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/$/, ""))
+    .filter(Boolean);
+
   return {
     env,
     jwtSecret: jwtSecretEnv.length >= 32 ? jwtSecretEnv : DEFAULT_JWT_SECRET,
-    masterKeyBytes,
+    masterKeyBytes: activeKeyBytes,
+    activeKeyId,
+    keyRing,
+    corsOrigins,
+    googleCloudOcrEndpoint: (process.env.GOOGLE_CLOUD_OCR_ENDPOINT || "").trim(),
     dataFilePath,
     accessTokenMinutes: 15,
     refreshTokenDays: 7,

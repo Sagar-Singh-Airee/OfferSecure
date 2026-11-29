@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import fs from "node:fs";
+import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,7 +8,8 @@ import axe from "axe-core";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { User } from "../api";
+import { RootApp } from "../App";
+import { setSessionHint, type User } from "../api";
 import { WorkspaceShell } from "../components/WorkspaceShell";
 import { AccountSettings } from "../pages/AccountSettings";
 import { AdminDashboard } from "../pages/AdminDashboard";
@@ -243,5 +246,74 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
       await assertNoAxeViolations(container);
       unmount();
     }
+  });
+
+  it("makes zero auth network requests on anonymous landing load and restores hinted sessions via GET /auth/session", async () => {
+    window.localStorage.clear();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const { unmount } = renderWithQuery(<RootApp />, "/");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toBeTruthy());
+    expect(fetchSpy).not.toHaveBeenCalled();
+    unmount();
+
+    // Hinted session triggers GET /auth/session and cleans up gracefully when unauthenticated
+    setSessionHint(true);
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ authenticated: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    renderWithQuery(<RootApp />, "/");
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/auth/session");
+    await waitFor(() => expect(window.localStorage.getItem("offersecure_session_hint")).toBeNull());
+  });
+
+  it("enforces WCAG 2.1 AA (>= 4.5:1) contrast across all foreground/background color tokens in styles.css", () => {
+    const cssPath = path.resolve(__dirname, "../styles.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+    const vars = new Map<string, string>();
+    for (const match of css.matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+      vars.set(match[1], match[2]);
+    }
+
+    const luminance = (hex: string): number => {
+      const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+      const lin = rgb.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    };
+    const contrast = (fgHex: string, bgHex: string): number => {
+      const l1 = luminance(fgHex);
+      const l2 = luminance(bgHex);
+      const [hi, lo] = l1 > l2 ? [l1, l2] : [l2, l1];
+      return (hi + 0.05) / (lo + 0.05);
+    };
+
+    const pairs: Array<[string, string]> = [
+      ["--ink", "--canvas"],
+      ["--ink", "--card"],
+      ["--ink", "--surface-alt"],
+      ["--ink-soft", "--canvas"],
+      ["--ink-soft", "--card"],
+      ["--ink-muted", "--canvas"],
+      ["--ink-muted", "--card"],
+      ["--ink-muted", "--surface-alt"],
+      ["--brand", "--card"],
+      ["--brand-dark", "--brand-soft"],
+      ["--ok", "--ok-bg"],
+      ["--warn", "--warn-bg"],
+      ["--bad", "--bad-bg"],
+    ];
+
+    for (const [fg, bg] of pairs) {
+      const fgHex = vars.get(fg);
+      const bgHex = vars.get(bg);
+      expect(fgHex, `Missing CSS var ${fg}`).toBeTruthy();
+      expect(bgHex, `Missing CSS var ${bg}`).toBeTruthy();
+      expect(contrast(fgHex!, bgHex!), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast("#ffffff", vars.get("--brand")!)).toBeGreaterThanOrEqual(4.5);
   });
 });

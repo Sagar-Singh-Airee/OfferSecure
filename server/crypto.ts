@@ -3,6 +3,8 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import type { AppSettings } from "./config.js";
 
+const OS2_MAGIC = Buffer.from("OS2\0", "ascii");
+
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 10);
 }
@@ -67,6 +69,45 @@ export function decrypt(ciphertext: Buffer, key: Buffer, associatedData: Buffer 
   }
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+}
+
+export function encryptEnvelope(
+  plaintext: Buffer,
+  settings: Pick<AppSettings, "activeKeyId" | "keyRing" | "masterKeyBytes">,
+  associatedData: Buffer = Buffer.alloc(0),
+): Buffer {
+  const keyId = settings.activeKeyId || "v1";
+  const keyIdBuf = Buffer.from(keyId, "utf8");
+  if (keyIdBuf.length === 0 || keyIdBuf.length > 64) {
+    throw new Error("Active master key ID must be 1..64 bytes.");
+  }
+  const key = settings.keyRing.get(keyId) ?? settings.masterKeyBytes;
+  const aad = Buffer.concat([OS2_MAGIC, keyIdBuf, associatedData]);
+  const sealed = encrypt(plaintext, key, aad);
+  return Buffer.concat([OS2_MAGIC, Buffer.from([keyIdBuf.length]), keyIdBuf, sealed]);
+}
+
+export function decryptEnvelope(
+  payload: Buffer,
+  settings: Pick<AppSettings, "keyRing" | "masterKeyBytes">,
+  associatedData: Buffer = Buffer.alloc(0),
+): Buffer {
+  if (payload.length >= 34 && payload.subarray(0, 4).equals(OS2_MAGIC)) {
+    const keyIdLen = payload[4];
+    if (keyIdLen > 0 && payload.length >= 5 + keyIdLen + 28) {
+      const keyIdBuf = payload.subarray(5, 5 + keyIdLen);
+      const keyId = keyIdBuf.toString("utf8");
+      const key = settings.keyRing.get(keyId);
+      if (!key) {
+        throw new Error(`Unknown master encryption key ID '${keyId}'.`);
+      }
+      const sealed = payload.subarray(5 + keyIdLen);
+      const aad = Buffer.concat([OS2_MAGIC, keyIdBuf, associatedData]);
+      return decrypt(sealed, key, aad);
+    }
+  }
+  const fallbackKey = settings.keyRing.get("v1") ?? settings.masterKeyBytes;
+  return decrypt(payload, fallbackKey, associatedData);
 }
 
 export function generateEd25519KeyPair(): { publicKey: Buffer; privateKey: Buffer } {

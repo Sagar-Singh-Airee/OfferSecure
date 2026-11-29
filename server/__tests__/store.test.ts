@@ -61,6 +61,7 @@ describe("AppStore indexing, audit chain, and atomic persistence", () => {
       const s1 = new AppStore(dbFile);
       await s1.seedDemoData(settings);
       s1.appendAudit(null, "boot.check", { env: "test" });
+      await s1.flushAsync();
 
       const s2 = new AppStore(dbFile);
       expect(s2.loadFromDisk()).toBe(true);
