@@ -33,6 +33,10 @@ def test_hr_can_issue_publicly_verify_and_revoke_a_signed_offer() -> None:
         )
         assert issued.status_code == 201
         verify_path = issued.json()["verify_path"]
+        listed = client.get("/issuer/offers", headers=headers)
+        assert listed.status_code == 200
+        assert len(listed.json()["items"]) == 1
+        assert listed.json()["items"][0]["verify_path"] == verify_path
         public_status = client.get(verify_path)
         assert public_status.json() == {
             "status": "ACTIVE",

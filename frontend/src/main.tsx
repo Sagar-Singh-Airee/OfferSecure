@@ -1,31 +1,46 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import {
+  BrowserRouter,
+  Link,
+  NavLink,
+  Navigate,
+  Route,
+  Routes,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
+import {
+  api,
+  type Assessment,
+  type AuditVerification,
+  type IssuedOffer,
+  type ModerationReport,
+  type Offer,
+  type OfferDetail,
+  type Share,
+  type User,
+} from "./api";
+import { EmptyVaultIllustration, VaultHeroIllustration } from "./components/Illustrations";
+import { Alert, CopyButton, Page, RiskMeter, TrustBadge } from "./components/Ui";
+import { copy } from "./copy";
 import { firebaseEnabled, firebasePasswordIdToken } from "./firebase";
 import "./styles.css";
 
-type Role = "CANDIDATE" | "HR_ADMIN" | "VERIFIER" | "MODERATOR" | "SYSTEM_ADMIN";
-type Trust = "GREEN" | "YELLOW" | "RED";
-type User = { id: string; email: string; role: Role };
-type Offer = { id: string; state: string; trust_level: Trust | null; risk_score: number | null; created_at: string };
-type Assessment = { risk_score: number; trust_level: Trust; reasons: string[]; limit: string };
-type Share = { id: string; offer_id: string; recipient: string; state: string; expires_at: string; view_count: number; view_cap: number; fields: Record<string, string> };
-type ApiError = Error & { status?: number };
-const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
-
-function errorFor(response: Response, detail?: string): ApiError { const error = new Error(detail ?? "Something went wrong. Please try again.") as ApiError; error.status = response.status; return error; }
-async function api<T>(path: string, token?: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiUrl}${path}`, { credentials: "include", ...init, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init?.headers } });
-  if (!response.ok) { const body = await response.json().catch(() => ({})) as { detail?: string }; throw errorFor(response, body.detail); }
-  return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+function formatMinor(minor: unknown, currency = "INR"): string {
+  if (typeof minor !== "number") return String(minor ?? "—");
+  const major = minor / 100;
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(major);
+  } catch {
+    return `${currency} ${major.toLocaleString()}`;
+  }
 }
-function Alert({ message, error = false }: { message: string; error?: boolean }): JSX.Element { return <p className={`alert ${error ? "alert--error" : ""}`} role={error ? "alert" : "status"}>{message}</p>; }
-function TrustBadge({ value }: { value: Trust | null }): JSX.Element { if (!value) return <span className="badge badge--neutral">○ Not assessed</span>; const data: Record<Trust, [string, string]> = { GREEN: ["✓", "Verified"], YELLOW: ["!", "Reviewed"], RED: ["×", "Suspect"] }; const [icon, label] = data[value]; return <span className={`badge badge--${value.toLowerCase()}`}><span aria-hidden="true">{icon}</span> {label}</span>; }
-function Page({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }): JSX.Element { return <main id="main-content" tabIndex={-1}><header className="page-header"><p className="eyebrow">Secure workspace</p><h1>{title}</h1><p>{subtitle}</p></header>{children}</main>; }
 
 function Auth({ onReady }: { onReady: (token: string, user: User) => void }): JSX.Element {
   const [registering, setRegistering] = useState(false);
+  const [role, setRole] = useState<"CANDIDATE" | "VERIFIER">("CANDIDATE");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -33,78 +48,1579 @@ function Auth({ onReady }: { onReady: (token: string, user: User) => void }): JS
 
   async function completeFirebaseSignIn(idToken: string): Promise<void> {
     const answer = await api<{ access_token: string }>("/auth/firebase/exchange", undefined, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id_token: idToken }),
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: idToken }),
     });
     const user = await api<User>("/me", answer.access_token);
     onReady(answer.access_token, user);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault(); setBusy(true); setMessage("");
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
     try {
       if (firebaseEnabled) {
         await completeFirebaseSignIn(await firebasePasswordIdToken(email, password, registering));
       } else {
-        if (registering) await api("/auth/register", undefined, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, role: "CANDIDATE" }) });
-        const signIn = await api<{ access_token: string }>("/auth/login", undefined, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+        if (registering) {
+          await api("/auth/register", undefined, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email, password, role }),
+          });
+        }
+        const signIn = await api<{ access_token: string }>("/auth/login", undefined, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
         const user = await api<User>("/me", signIn.access_token);
         onReady(signIn.access_token, user);
       }
-    } catch (requestError) { setMessage(requestError instanceof Error ? requestError.message : "Unable to continue."); } finally { setBusy(false); }
+    } catch (requestError) {
+      setMessage(requestError instanceof Error ? requestError.message : "Unable to continue.");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return <main className="auth-layout" id="main-content"><section className="auth-intro"><p className="eyebrow">OfferSecure</p><h1>Trust every offer.<br />Consent every pay.</h1><p>Private offer checks, controlled compensation sharing, and evidence-backed fraud reporting.</p><ul><li>Explainable risk checks</li><li>Revocable field-level shares</li><li>Restricted fraud workflow</li></ul></section><section className="auth-card"><p className="demo-note">{firebaseEnabled ? "Firebase Authentication is enabled. The API verifies every Firebase sign-in before granting app access." : "Demo uses local sign-in. Firebase and Google Cloud are opt-in production integrations."}</p><h2>{registering ? "Create a candidate account" : "Sign in securely"}</h2><form onSubmit={submit}><label htmlFor="email">Email address</label><input id="email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /><label htmlFor="password">Password</label><input id="password" type="password" autoComplete={registering ? "new-password" : "current-password"} minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /><button disabled={busy} type="submit">{busy ? "Please wait…" : registering ? "Create account" : "Sign in"}</button></form>{message && <Alert message={message} error />}<button className="button-link" type="button" onClick={() => setRegistering(!registering)}>{registering ? "Already have an account? Sign in" : "New here? Create a candidate account"}</button><p className="muted">Privileged accounts are provisioned and additionally protected in production.</p></section></main>;
+  return (
+    <main className="auth-page" id="main-content">
+      <section className="auth-hero">
+        <p className="eyebrow">{copy.appName} · Privacy-First Trust</p>
+        <h1>
+          Verify every offer.
+          <br />
+          Consent every pay.
+        </h1>
+        <p className="auth-hero-lead">
+          Inspect recruitment offers for tampering and sender risk, share encrypted compensation
+          ranges on your terms, and report verified fraud without public exposure.
+        </p>
+
+        <div className="auth-visual">
+          <VaultHeroIllustration />
+        </div>
+
+        <div className="auth-pillars">
+          <div className="pillar-card">
+            <strong>Explainable Risk</strong>
+            Deterministic scoring with clear, inspectable reasons.
+          </div>
+          <div className="pillar-card">
+            <strong>Field-Scoped Pay</strong>
+            Exact, ±10% range, or hidden fields with instant revocation.
+          </div>
+          <div className="pillar-card">
+            <strong>Ed25519 Signed</strong>
+            Cryptographic issuer verification and tamper-evident audit logs.
+          </div>
+        </div>
+      </section>
+
+      <section className="auth-card">
+        <p className="demo-note">
+          {firebaseEnabled
+            ? "Firebase Authentication is active. Every ID token is verified server-side before session issuance."
+            : copy.demo}
+        </p>
+        <h2>{registering ? "Create your workspace" : "Sign in to OfferSecure"}</h2>
+        <form onSubmit={submit}>
+          {registering && !firebaseEnabled && (
+            <>
+              <label htmlFor="auth-role">Workspace role</label>
+              <select
+                id="auth-role"
+                value={role}
+                onChange={(event) => setRole(event.target.value as "CANDIDATE" | "VERIFIER")}
+              >
+                <option value="CANDIDATE">Candidate — inspect offers &amp; share pay</option>
+                <option value="VERIFIER">Verifier — restricted sender checks</option>
+              </select>
+            </>
+          )}
+          <label htmlFor="email">Work or personal email</label>
+          <input
+            id="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@domain.com"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+          <label htmlFor="password">Password (12+ characters)</label>
+          <input
+            id="password"
+            type="password"
+            autoComplete={registering ? "new-password" : "current-password"}
+            minLength={12}
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          <button style={{ width: "100%" }} disabled={busy} type="submit">
+            {busy ? "Authenticating…" : registering ? "Create workspace" : "Continue"}
+          </button>
+        </form>
+        {message && <Alert message={message} variant="error" />}
+        <p style={{ marginTop: "1.1rem" }}>
+          <button
+            className="button-link"
+            type="button"
+            onClick={() => {
+              setRegistering(!registering);
+              setMessage("");
+            }}
+          >
+            {registering ? "Already have an account? Sign in" : "New to OfferSecure? Create an account"}
+          </button>
+        </p>
+        <small>
+          Privileged roles (HR Admin, Moderator, System Admin) are provisioned out-of-band.
+        </small>
+      </section>
+    </main>
+  );
 }
 
-function DocumentPicker({ file, onChange }: { file: File | null; onChange: (next: File | null) => void }): JSX.Element {
+function DocumentPicker({
+  file,
+  onChange,
+}: {
+  file: File | null;
+  onChange: (next: File | null) => void;
+}): JSX.Element {
   const [dragging, setDragging] = useState(false);
-  function choose(next: File | null): void { onChange(next); }
-  return <label className={`dropzone ${dragging ? "dropzone--active" : ""}`} htmlFor="offer-file" onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); choose(event.dataTransfer.files.item(0)); }}><strong>Choose or drop an offer document</strong><small>PDF, PNG, or JPEG; a standard keyboard-accessible file input is always available.</small><input id="offer-file" type="file" accept="application/pdf,image/png,image/jpeg" onChange={(event) => choose(event.target.files?.[0] ?? null)} />{file && <small>Selected: {file.name}</small>}</label>;
+  return (
+    <label
+      className={`dropzone ${dragging ? "dropzone--active" : ""}`}
+      htmlFor="offer-file"
+      onDragOver={(event) => {
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        onChange(event.dataTransfer.files.item(0));
+      }}
+    >
+      <strong>{copy.upload.choose}</strong>
+      <small>Drag and drop here, or browse from your device (PDF, PNG, JPEG · max 5 MB)</small>
+      <input
+        id="offer-file"
+        type="file"
+        accept="application/pdf,image/png,image/jpeg"
+        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+      />
+      {file && (
+        <small style={{ marginTop: "0.5rem", fontWeight: 700, color: "#0f4c5c" }}>
+          Ready: {file.name} ({Math.max(1, Math.round(file.size / 1024))} KB)
+        </small>
+      )}
+    </label>
+  );
 }
 
 function CheckOffer({ token }: { token: string }): JSX.Element {
-  const cache = useQueryClient(); const [file, setFile] = useState<File | null>(null); const [assessment, setAssessment] = useState<Assessment | null>(null); const [offerId, setOfferId] = useState(""); const [notice, setNotice] = useState(""); const [failure, setFailure] = useState(""); const [aiText, setAiText] = useState(""); const [busy, setBusy] = useState(false);
-  async function assess(): Promise<void> { if (!file) { setFailure("Choose a PDF, PNG, or JPEG first."); return; } if (file.size > 5 * 1024 * 1024) { setFailure("This file exceeds 5 MB."); return; } setBusy(true); setFailure(""); setAiText(""); setNotice("Securely uploading and parsing your offer…"); try { const form = new FormData(); form.append("file", file); const created = await api<{ id: string }>("/offers", token, { method: "POST", body: form }); setNotice("Running the deterministic risk assessment…"); const result = await api<Assessment>(`/offers/${created.id}/verify`, token, { method: "POST" }); setOfferId(created.id); setAssessment(result); setNotice("Assessment complete. Review each reason below."); await cache.invalidateQueries({ queryKey: ["offers"] }); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Unable to assess this offer."); setNotice(""); } finally { setBusy(false); } }
-  async function aiExplain(): Promise<void> { setAiText("Creating a safe explanation from redacted deterministic signals…"); try { const result = await api<{ summary: string; provider: string; disclaimer: string }>(`/offers/${offerId}/ai-explanation`, token, { method: "POST" }); setAiText(`${result.summary}\n\n${result.disclaimer}\nProvider: ${result.provider}`); } catch (requestError) { setAiText(requestError instanceof Error ? requestError.message : "AI explanation is unavailable."); } }
-  return <Page title="Check an offer" subtitle="Upload a document for a private, explainable risk assessment. No result is a guarantee."><div className="grid grid--two"><section className="panel"><h2>Upload securely</h2><p>PDF, PNG, or JPEG only. Maximum 5 MB. File names and extensions are not trusted.</p><DocumentPicker file={file} onChange={setFile} />{file && <Alert message={`Ready: ${file.name}`} />}<button type="button" disabled={busy} onClick={assess}>{busy ? "Assessing…" : "Assess offer"}</button>{notice && <Alert message={notice} />}{failure && <Alert message={failure} error />}</section><section className="panel" aria-live="polite"><h2>Assessment</h2>{assessment ? <><TrustBadge value={assessment.trust_level} /><p className="risk-number"><strong>{assessment.risk_score}</strong> / 100 risk score</p><h3>Why this result</h3><ul className="reason-list">{assessment.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul><p className="muted">{assessment.limit}</p><button className="secondary" type="button" onClick={aiExplain}>Explain in plain language with AI</button>{aiText && <pre className="ai-copy">{aiText}</pre>}</> : <p>Results will appear here after you assess an offer.</p>}</section></div></Page>;
+  const cache = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [offerId, setOfferId] = useState("");
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const [aiText, setAiText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+
+  async function assess(): Promise<void> {
+    if (!file) {
+      setFailure("Select a PDF, PNG, or JPEG document first.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFailure("This file exceeds the 5 MB upload limit.");
+      return;
+    }
+    setBusy(true);
+    setFailure("");
+    setAiText("");
+    setNotice("Uploading and validating document bytes…");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const created = await api<{ id: string }>("/offers", token, { method: "POST", body: form });
+      setNotice("Evaluating deterministic risk signals…");
+      const result = await api<Assessment>(`/offers/${created.id}/verify`, token, {
+        method: "POST",
+      });
+      setOfferId(created.id);
+      setAssessment(result);
+      setNotice("Assessment complete. Inspect the signal breakdown alongside.");
+      await cache.invalidateQueries({ queryKey: ["offers"] });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Unable to assess this offer.",
+      );
+      setNotice("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function aiExplain(): Promise<void> {
+    if (!offerId) return;
+    setAiBusy(true);
+    setAiText("Drafting plain-language guidance from redacted signals…");
+    try {
+      const result = await api<{ summary: string; provider: string; disclaimer: string }>(
+        `/offers/${offerId}/ai-explanation`,
+        token,
+        { method: "POST" },
+      );
+      setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
+    } catch (requestError) {
+      setAiText(
+        requestError instanceof Error ? requestError.message : "AI explanation is unavailable.",
+      );
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
+  function reset(): void {
+    setFile(null);
+    setAssessment(null);
+    setOfferId("");
+    setNotice("");
+    setFailure("");
+    setAiText("");
+  }
+
+  return (
+    <Page title={copy.upload.title} subtitle={copy.upload.subtitle} eyebrow="R1 · Offer Integrity">
+      <div className="grid grid--asymmetric">
+        <section className="panel panel--elevated">
+          <h2>Document ingestion</h2>
+          <p className="muted">{copy.upload.instruction}</p>
+          <DocumentPicker file={file} onChange={setFile} />
+          <div className="row-actions">
+            <button type="button" disabled={busy || !file} onClick={assess}>
+              {busy ? copy.upload.checking : copy.upload.submit}
+            </button>
+            {(file || assessment) && (
+              <button className="secondary" type="button" disabled={busy} onClick={reset}>
+                Reset
+              </button>
+            )}
+          </div>
+          {notice && <Alert message={notice} variant={assessment ? "ok" : "info"} />}
+          {failure && <Alert message={failure} variant="error" />}
+        </section>
+
+        <section className="panel" aria-live="polite">
+          <h2>Risk breakdown</h2>
+          {assessment ? (
+            <>
+              <TrustBadge value={assessment.trust_level} />
+              <p className="risk-number">
+                <strong>{assessment.risk_score}</strong> / 100 risk score
+              </p>
+              <RiskMeter score={assessment.risk_score} trust={assessment.trust_level} />
+              <h3>Observed signals</h3>
+              <ul className="reason-list">
+                {assessment.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+              <p className="muted">{assessment.limit}</p>
+              <div className="row-actions">
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={aiBusy}
+                  onClick={aiExplain}
+                >
+                  {aiBusy ? "Summarizing…" : "Plain-language summary"}
+                </button>
+                <Link to="/passport">Create Pay Passport →</Link>
+              </div>
+              {aiText && <pre className="ai-copy">{aiText}</pre>}
+            </>
+          ) : (
+            <div className="empty-state">
+              <EmptyVaultIllustration />
+              <p className="muted">{copy.status}</p>
+            </div>
+          )}
+        </section>
+      </div>
+    </Page>
+  );
 }
 
-function Offers({ token }: { token: string }): JSX.Element { const data = useQuery({ queryKey: ["offers"], queryFn: () => api<{ items: Offer[] }>("/offers", token) }); return <Page title="My offers" subtitle="Your documents stay private to your account."><section className="panel"><h2>Offer history</h2>{data.isPending && <p role="status">Loading offers…</p>}{data.error && <Alert error message={data.error.message} />}{data.data?.items.length === 0 && <p>No offers yet. Start with “Check offer”.</p>}{data.data?.items.map((offer) => <article className="offer-row" key={offer.id}><div><TrustBadge value={offer.trust_level} /><p>Uploaded {new Date(offer.created_at).toLocaleDateString()}</p></div><div><strong>{offer.risk_score ?? "—"}</strong><span className="muted"> risk score</span></div></article>)}</section></Page>; }
+function Offers({ token }: { token: string }): JSX.Element {
+  const cache = useQueryClient();
+  const data = useQuery({
+    queryKey: ["offers"],
+    queryFn: () => api<{ items: Offer[] }>("/offers", token),
+  });
+  const [selected, setSelected] = useState<OfferDetail | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const [busyId, setBusyId] = useState("");
+
+  async function inspect(id: string): Promise<void> {
+    setDetailError("");
+    if (selected?.id === id) {
+      setSelected(null);
+      return;
+    }
+    try {
+      const detail = await api<OfferDetail>(`/offers/${id}`, token);
+      setSelected(detail);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "Could not load offer details.");
+    }
+  }
+
+  async function assessNow(id: string): Promise<void> {
+    setBusyId(id);
+    setDetailError("");
+    try {
+      await api<Assessment>(`/offers/${id}/verify`, token, { method: "POST" });
+      await cache.invalidateQueries({ queryKey: ["offers"] });
+      const detail = await api<OfferDetail>(`/offers/${id}`, token);
+      setSelected(detail);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "Could not assess offer.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  return (
+    <Page
+      title="Offer vault"
+      subtitle="Every document you upload or receive from an HR issuer is encrypted at rest and scoped strictly to your account."
+      eyebrow="Private History"
+    >
+      <section className="panel">
+        <h2>Stored offers</h2>
+        {data.isPending && <p role="status">Loading your encrypted vault…</p>}
+        {data.error && <Alert variant="error" message={data.error.message} />}
+        {detailError && <Alert variant="error" message={detailError} />}
+        {data.data?.items.length === 0 && (
+          <div className="empty-state">
+            <EmptyVaultIllustration />
+            <p className="muted">
+              Your vault is empty. <Link to="/">Inspect your first offer</Link> to get started.
+            </p>
+          </div>
+        )}
+        {data.data?.items.map((offer) => (
+          <article className="offer-row" key={offer.id}>
+            <div style={{ flex: 1 }}>
+              <div className="row-actions">
+                <TrustBadge value={offer.trust_level} />
+                <span className="badge badge--neutral">{offer.state}</span>
+                <strong>{offer.filename}</strong>
+              </div>
+              <p className="muted">
+                Added {new Date(offer.created_at).toLocaleDateString()} · Record{" "}
+                <code>{offer.id.slice(0, 8)}</code>
+              </p>
+              {selected?.id === offer.id && (
+                <div className="detail-box">
+                  <strong>Parsed compensation &amp; metadata</strong>
+                  <div className="kv-list">
+                    {Object.entries(selected.parsed).map(([k, v]) => (
+                      <div className="kv-item" key={k}>
+                        <span>{k}</span>
+                        <strong>
+                          {k.endsWith("_minor")
+                            ? formatMinor(
+                                v,
+                                typeof selected.parsed.currency === "string"
+                                  ? selected.parsed.currency
+                                  : "INR",
+                              )
+                            : String(v)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                  {selected.public_id && (
+                    <p>
+                      Public issuer verification:{" "}
+                      <Link to={`/verify/${selected.public_id}`}>
+                        /verify/{selected.public_id}
+                      </Link>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="row-actions">
+              <div>
+                <strong className="mono">{offer.risk_score ?? "—"}</strong>
+                <span className="muted"> risk</span>
+              </div>
+              {offer.state === "PARSED" && (
+                <button
+                  type="button"
+                  disabled={busyId === offer.id}
+                  onClick={() => assessNow(offer.id)}
+                >
+                  {busyId === offer.id ? "Assessing…" : "Run assessment"}
+                </button>
+              )}
+              <button className="secondary" type="button" onClick={() => inspect(offer.id)}>
+                {selected?.id === offer.id ? "Collapse" : "Inspect"}
+              </button>
+            </div>
+          </article>
+        ))}
+      </section>
+    </Page>
+  );
+}
 
 function Passport({ token }: { token: string }): JSX.Element {
-  const offers = useQuery({ queryKey: ["offers"], queryFn: () => api<{ items: Offer[] }>("/offers", token) }); const shares = useQuery({ queryKey: ["shares"], queryFn: () => api<{ items: Share[] }>("/shares", token) }); const cache = useQueryClient(); const [recipient, setRecipient] = useState(""); const [offerId, setOfferId] = useState(""); const [baseMode, setBaseMode] = useState("RANGE"); const [notice, setNotice] = useState(""); const [failure, setFailure] = useState(""); const eligible = useMemo(() => offers.data?.items.filter((offer) => offer.trust_level !== "RED") ?? [], [offers.data]);
-  async function create(event: FormEvent<HTMLFormElement>): Promise<void> { event.preventDefault(); setFailure(""); try { const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString(); const share = await api<{ share_token: string }>("/shares", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ offer_id: offerId, recipient, fields: [{ name: "base", mode: baseMode }, { name: "currency", mode: "EXACT" }], expires_at: expiresAt, view_cap: 10 }) }); setNotice(`Share created. Copy this token now—it is shown once: ${share.share_token}`); setRecipient(""); await cache.invalidateQueries({ queryKey: ["shares"] }); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Could not create share."); } }
-  async function revoke(id: string): Promise<void> { try { await api<void>(`/shares/${id}`, token, { method: "DELETE" }); setNotice("Share revoked. Its link is unavailable immediately."); await cache.invalidateQueries({ queryKey: ["shares"] }); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Could not revoke share."); } }
-  return <Page title="Compensation passport" subtitle="You control the fields, recipient, and time limit. Revoke access at any time."><div className="grid grid--two"><section className="panel"><h2>Create a controlled share</h2><form onSubmit={create}><label htmlFor="offer">Verified or reviewed offer</label><select id="offer" required value={offerId} onChange={(event) => setOfferId(event.target.value)}><option value="">Select an offer</option>{eligible.map((offer) => <option key={offer.id} value={offer.id}>{offer.trust_level} · {offer.id.slice(0, 8)}</option>)}</select><label htmlFor="recipient">Recipient email or organization</label><input id="recipient" required value={recipient} onChange={(event) => setRecipient(event.target.value)} /><label htmlFor="base-mode">Base salary disclosure</label><select id="base-mode" value={baseMode} onChange={(event) => setBaseMode(event.target.value)}><option value="EXACT">Exact amount</option><option value="RANGE">Range only</option><option value="HIDDEN">Hidden</option></select><p className="preview">{recipient || "Recipient"} will see your base salary as {baseMode.toLowerCase()} and currency exactly for seven days. You can revoke any time.</p><button disabled={!offerId} type="submit">Create revocable share</button></form>{notice && <Alert message={notice} />}{failure && <Alert message={failure} error />}</section><section className="panel"><h2>Active and past shares</h2>{shares.isPending && <p>Loading shares…</p>}{shares.data?.items.length === 0 && <p>No compensation shares yet.</p>}{shares.data?.items.map((share) => <article className="share-row" key={share.id}><div><strong>{share.recipient}</strong><p>{Object.entries(share.fields).map(([field, mode]) => `${field}: ${mode}`).join(" · ")}</p><small>{share.view_count}/{share.view_cap} views · expires {new Date(share.expires_at).toLocaleDateString()}</small></div><div><span className="badge badge--neutral">{share.state}</span>{share.state === "ACTIVE" && <button className="danger-link" type="button" onClick={() => revoke(share.id)}>Revoke</button>}</div></article>)}</section></div></Page>;
+  const offers = useQuery({
+    queryKey: ["offers"],
+    queryFn: () => api<{ items: Offer[] }>("/offers", token),
+  });
+  const shares = useQuery({
+    queryKey: ["shares"],
+    queryFn: () => api<{ items: Share[] }>("/shares", token),
+  });
+  const cache = useQueryClient();
+
+  const [recipient, setRecipient] = useState("");
+  const [offerId, setOfferId] = useState("");
+  const [baseMode, setBaseMode] = useState("RANGE");
+  const [bonusMode, setBonusMode] = useState("HIDDEN");
+  const [expiryDays, setExpiryDays] = useState(7);
+  const [viewCap, setViewCap] = useState(10);
+  const [createdToken, setCreatedToken] = useState("");
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const eligible = useMemo(
+    () => offers.data?.items.filter((offer) => offer.trust_level !== "RED") ?? [],
+    [offers.data],
+  );
+
+  async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setFailure("");
+    setNotice("");
+    setCreatedToken("");
+    setBusy(true);
+    try {
+      const expiresAt = new Date(Date.now() + expiryDays * 86400000).toISOString();
+      const share = await api<{ share_token: string }>("/shares", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          offer_id: offerId,
+          recipient,
+          fields: [
+            { name: "base", mode: baseMode },
+            { name: "bonus", mode: bonusMode },
+            { name: "currency", mode: "EXACT" },
+          ],
+          expires_at: expiresAt,
+          view_cap: viewCap,
+        }),
+      });
+      setCreatedToken(share.share_token);
+      setNotice("Consent link minted. Copy it now—for your security, the raw token is shown once.");
+      setRecipient("");
+      await cache.invalidateQueries({ queryKey: ["shares"] });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Could not create share.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(id: string): Promise<void> {
+    setFailure("");
+    try {
+      await api<void>(`/shares/${id}`, token, { method: "DELETE" });
+      setNotice("Access revoked immediately. Existing links now return 410 Gone.");
+      await cache.invalidateQueries({ queryKey: ["shares"] });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Could not revoke share.",
+      );
+    }
+  }
+
+  const shareUrl = createdToken ? `${window.location.origin}/share/${createdToken}` : "";
+
+  return (
+    <Page
+      title="Pay passport"
+      subtitle="Share verified compensation with explicit field-level boundaries, view caps, and instant revocation."
+      eyebrow="R2 · Consented Disclosure"
+    >
+      <div className="grid grid--bento">
+        <section className="panel panel--elevated">
+          <h2>Mint a consent link</h2>
+          <form onSubmit={create}>
+            <label htmlFor="offer">Source offer</label>
+            <select
+              id="offer"
+              required
+              value={offerId}
+              onChange={(event) => setOfferId(event.target.value)}
+            >
+              <option value="">Choose a verified or reviewed offer</option>
+              {eligible.map((offer) => (
+                <option key={offer.id} value={offer.id}>
+                  {offer.trust_level ?? offer.state} · {offer.filename} ({offer.id.slice(0, 8)})
+                </option>
+              ))}
+            </select>
+
+            <label htmlFor="recipient">Recipient organization or email</label>
+            <input
+              id="recipient"
+              required
+              minLength={3}
+              placeholder="talent@company.com"
+              value={recipient}
+              onChange={(event) => setRecipient(event.target.value)}
+            />
+
+            <div className="field-grid">
+              <div>
+                <label htmlFor="base-mode">Base salary</label>
+                <select
+                  id="base-mode"
+                  value={baseMode}
+                  onChange={(event) => setBaseMode(event.target.value)}
+                >
+                  <option value="RANGE">Masked range (±10%)</option>
+                  <option value="EXACT">Exact amount</option>
+                  <option value="HIDDEN">Hidden</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="bonus-mode">Bonus</label>
+                <select
+                  id="bonus-mode"
+                  value={bonusMode}
+                  onChange={(event) => setBonusMode(event.target.value)}
+                >
+                  <option value="HIDDEN">Hidden</option>
+                  <option value="RANGE">Masked range (±10%)</option>
+                  <option value="EXACT">Exact amount</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="field-grid">
+              <div>
+                <label htmlFor="expiry-days">Expires in (days)</label>
+                <input
+                  id="expiry-days"
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={expiryDays}
+                  onChange={(event) => setExpiryDays(Number(event.target.value) || 7)}
+                />
+              </div>
+              <div>
+                <label htmlFor="view-cap">View limit</label>
+                <input
+                  id="view-cap"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={viewCap}
+                  onChange={(event) => setViewCap(Number(event.target.value) || 10)}
+                />
+              </div>
+            </div>
+
+            <p className="preview">
+              <strong>Disclosure preview:</strong> {recipient || "The recipient"} will see base
+              salary as <strong>{baseMode.toLowerCase()}</strong> and bonus as{" "}
+              <strong>{bonusMode.toLowerCase()}</strong> for {expiryDays} day(s), capped at{" "}
+              {viewCap} view(s).
+            </p>
+            <button disabled={!offerId || busy} type="submit">
+              {busy ? "Minting link…" : "Create revocable link"}
+            </button>
+          </form>
+
+          {notice && <Alert message={notice} variant="ok" />}
+          {shareUrl && (
+            <div className="detail-box">
+              <p>
+                <strong>Shareable link:</strong>{" "}
+                <Link to={`/share/${createdToken}`}>{shareUrl}</Link>
+              </p>
+              <div className="row-actions">
+                <CopyButton value={shareUrl} label="Copy share link" />
+                <CopyButton value={createdToken} label="Copy token" />
+              </div>
+            </div>
+          )}
+          {failure && <Alert message={failure} variant="error" />}
+        </section>
+
+        <section className="panel">
+          <h2>Active &amp; past disclosures</h2>
+          {shares.isPending && <p>Loading shares…</p>}
+          {shares.data?.items.length === 0 && (
+            <p className="muted">No compensation links have been created yet.</p>
+          )}
+          {shares.data?.items.map((share) => (
+            <article className="share-row" key={share.id}>
+              <div>
+                <strong>{share.recipient}</strong>
+                <p>
+                  {Object.entries(share.fields)
+                    .map(([field, mode]) => `${field}: ${mode}`)
+                    .join(" · ")}
+                </p>
+                <small>
+                  {share.view_count}/{share.view_cap} views · expires{" "}
+                  {new Date(share.expires_at).toLocaleDateString()}
+                </small>
+              </div>
+              <div className="row-actions">
+                <span className="badge badge--neutral">{share.state}</span>
+                {share.state === "ACTIVE" && (
+                  <button
+                    className="danger-link"
+                    type="button"
+                    onClick={() => revoke(share.id)}
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </section>
+      </div>
+    </Page>
+  );
 }
 
-function Report({ token }: { token: string }): JSX.Element { const [category, setCategory] = useState("payment scam"); const [identifier, setIdentifier] = useState(""); const [description, setDescription] = useState(""); const [evidence, setEvidence] = useState(""); const [notice, setNotice] = useState(""); const [failure, setFailure] = useState(""); async function submit(event: FormEvent<HTMLFormElement>): Promise<void> { event.preventDefault(); setFailure(""); try { const result = await api<{ id: string; status: string }>("/reports", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category, identifier, description, evidence }) }); setNotice(`Report ${result.id.slice(0, 8)} filed with status ${result.status}. Evidence is hashed and access is restricted.`); setDescription(""); setEvidence(""); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Could not file the report."); } } return <Page title="Report suspected fraud" subtitle="Reports require evidence and are reviewed through a restricted process—not a public shaming page."><section className="panel panel--narrow"><form onSubmit={submit}><label htmlFor="category">Category</label><select id="category" value={category} onChange={(event) => setCategory(event.target.value)}><option value="payment scam">Payment scam</option><option value="impersonation">Company impersonation</option><option value="forged document">Forged document</option></select><label htmlFor="identifier">Company, recruiter, email, or phone</label><input id="identifier" required minLength={3} value={identifier} onChange={(event) => setIdentifier(event.target.value)} /><label htmlFor="description">What happened?</label><textarea id="description" required minLength={10} value={description} onChange={(event) => setDescription(event.target.value)} /><label htmlFor="evidence">Evidence description or offer reference</label><textarea id="evidence" required minLength={4} value={evidence} onChange={(event) => setEvidence(event.target.value)} /><p className="muted">Do not include passwords, PINs, or unnecessary personal data.</p><button type="submit">Submit evidence-backed report</button></form>{notice && <Alert message={notice} />}{failure && <Alert message={failure} error />}</section></Page>; }
+function PublicShare(): JSX.Element {
+  const { token = "" } = useParams();
+  const result = useQuery({
+    queryKey: ["public-share", token],
+    queryFn: () => api<{ fields: Record<string, unknown> }>(`/shares/${token}`),
+    retry: false,
+  });
 
-type ModerationReport = { id: string; status: string; category: string; evidence_hash: string; evidence_verified: boolean; created_at: string };
+  const currency =
+    typeof result.data?.fields.currency === "string" ? result.data.fields.currency : "INR";
+
+  function renderFieldValue(val: unknown): string {
+    if (typeof val === "string") return val;
+    if (typeof val === "number") return formatMinor(val, currency);
+    if (val && typeof val === "object" && "minimum_minor" in val && "maximum_minor" in val) {
+      const range = val as { minimum_minor: number; maximum_minor: number };
+      return `${formatMinor(range.minimum_minor, currency)} – ${formatMinor(range.maximum_minor, currency)}`;
+    }
+    return String(val ?? "—");
+  }
+
+  return (
+    <main className="public-page" id="main-content">
+      <p className="eyebrow">OfferSecure · Pay Passport</p>
+      <h1>Consented compensation record</h1>
+      {result.isPending && <p role="status">Decrypting permitted fields…</p>}
+      {result.error && (
+        <Alert
+          variant="error"
+          message={
+            result.error instanceof Error
+              ? result.error.message
+              : "This share link is expired, revoked, or unavailable."
+          }
+        />
+      )}
+      {result.data && (
+        <section className="panel panel--elevated">
+          <p className="muted">
+            Only fields explicitly authorized by the candidate are disclosed below.
+          </p>
+          <div className="kv-list">
+            {Object.entries(result.data.fields).map(([name, value]) => (
+              <div className="kv-item" key={name}>
+                <span>{name.replace("_", " ").toUpperCase()}</span>
+                <strong>{renderFieldValue(value)}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
+
+function Report({ token }: { token: string }): JSX.Element {
+  const offers = useQuery({
+    queryKey: ["offers"],
+    queryFn: () => api<{ items: Offer[] }>("/offers", token),
+  });
+  const [category, setCategory] = useState("payment scam");
+  const [identifier, setIdentifier] = useState("");
+  const [offerId, setOfferId] = useState("");
+  const [description, setDescription] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setFailure("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const result = await api<{ id: string; status: string }>("/reports", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category,
+          identifier,
+          offer_id: offerId || null,
+          description,
+          evidence,
+        }),
+      });
+      setNotice(
+        `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
+      );
+      setDescription("");
+      setEvidence("");
+      setOfferId("");
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Could not file the report.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Page
+      title="Report suspected fraud"
+      subtitle="Submissions are hashed, encrypted, and reviewed by independent moderators—never published as unverified accusations."
+      eyebrow="R3 · Evidence-Backed Reporting"
+    >
+      <section className="panel panel--narrow panel--elevated">
+        <form onSubmit={submit}>
+          <label htmlFor="category">Fraud category</label>
+          <select
+            id="category"
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+          >
+            <option value="payment scam">Upfront payment or deposit demand</option>
+            <option value="impersonation">Company or recruiter impersonation</option>
+            <option value="forged document">Forged or altered offer letter</option>
+          </select>
+
+          <label htmlFor="identifier">Sender identifier (company, email, or phone)</label>
+          <input
+            id="identifier"
+            required
+            minLength={3}
+            placeholder="recruiter@suspicious-domain.example"
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
+          />
+
+          <label htmlFor="report-offer">Linked offer in your vault (optional)</label>
+          <select
+            id="report-offer"
+            value={offerId}
+            onChange={(event) => setOfferId(event.target.value)}
+          >
+            <option value="">None / external message</option>
+            {offers.data?.items.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.filename} ({o.id.slice(0, 8)})
+              </option>
+            ))}
+          </select>
+
+          <label htmlFor="description">Incident summary</label>
+          <textarea
+            id="description"
+            required
+            minLength={10}
+            placeholder="Describe what happened, including timelines and any payment or data requests."
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
+
+          <label htmlFor="evidence">Supporting evidence or reference</label>
+          <textarea
+            id="evidence"
+            required
+            minLength={4}
+            placeholder="Paste message headers, transaction references, or offer identifiers."
+            value={evidence}
+            onChange={(event) => setEvidence(event.target.value)}
+          />
+          <p className="muted">
+            Never include passwords, PINs, or sensitive government ID numbers.
+          </p>
+          <button disabled={busy} type="submit">
+            {busy ? "Encrypting & submitting…" : "Submit evidence-backed report"}
+          </button>
+        </form>
+        {notice && <Alert message={notice} variant="ok" />}
+        {failure && <Alert message={failure} variant="error" />}
+      </section>
+    </Page>
+  );
+}
+
+function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX.Element {
+  const [identifier, setIdentifier] = useState("");
+  const [result, setResult] = useState<{ caution: boolean; message: string } | null>(null);
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setFailure("");
+    setBusy(true);
+    try {
+      const res = await api<{ caution: boolean; message: string }>(
+        `/blacklist?identifier=${encodeURIComponent(identifier)}`,
+        token,
+      );
+      setResult(res);
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "Lookup failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Page
+      title="Identity & sender check"
+      subtitle="Provide your Candidate User ID to trusted HR teams for signed offer issuance, or screen a sender before engaging."
+      eyebrow="Account & Safety"
+    >
+      <div className="grid grid--two">
+        <section className="panel">
+          <h2>Your OfferSecure identity</h2>
+          <div className="kv-list">
+            <div className="kv-item">
+              <span>Account email</span>
+              <strong>{user.email}</strong>
+            </div>
+            <div className="kv-item">
+              <span>Role</span>
+              <span className="badge badge--neutral">{user.role}</span>
+            </div>
+            <div className="kv-item">
+              <span>Candidate User ID</span>
+              <code>{user.id}</code>
+            </div>
+          </div>
+          <CopyButton value={user.id} label="Copy Candidate User ID" />
+        </section>
+
+        <section className="panel panel--elevated">
+          <h2>Screen a sender</h2>
+          <p className="muted">
+            Checks confirmed, moderated blacklist records using a server-derived hash.
+          </p>
+          <form onSubmit={lookup}>
+            <label htmlFor="cand-sender">Company, recruiter, email, or phone</label>
+            <input
+              id="cand-sender"
+              required
+              minLength={3}
+              placeholder="hr@example-company.com"
+              value={identifier}
+              onChange={(event) => setIdentifier(event.target.value)}
+            />
+            <button disabled={busy} type="submit">
+              {busy ? "Screening…" : "Check sender"}
+            </button>
+          </form>
+          {failure && <Alert variant="error" message={failure} />}
+          {result && (
+            <Alert message={result.message} variant={result.caution ? "error" : "ok"} />
+          )}
+        </section>
+      </div>
+    </Page>
+  );
+}
+
 function ModeratorQueue({ token, user }: { token: string; user: User }): JSX.Element {
-  const cache = useQueryClient(); const [message, setMessage] = useState(""); const [failure, setFailure] = useState(""); const [review, setReview] = useState<{ id: string; narrative: string; evidence: string } | null>(null);
-  const queue = useQuery({ queryKey: ["moderation"], queryFn: () => api<{ items: ModerationReport[] }>("/moderation/reports", token) });
+  const cache = useQueryClient();
+  const [message, setMessage] = useState("");
+  const [failure, setFailure] = useState("");
+  const [rationale, setRationale] = useState(
+    "Independent moderator reviewed evidence hash and lifecycle gates.",
+  );
+  const [review, setReview] = useState<{ id: string; narrative: string; evidence: string } | null>(
+    null,
+  );
+  const [audit, setAudit] = useState<AuditVerification | null>(null);
+  const [auditBusy, setAuditBusy] = useState(false);
+
+  const queue = useQuery({
+    queryKey: ["moderation"],
+    queryFn: () => api<{ items: ModerationReport[] }>("/moderation/reports", token),
+  });
+
   async function transition(report: ModerationReport, target: string): Promise<void> {
     setFailure("");
-    try { const result = await api<{ status: string }>(`/moderation/reports/${report.id}/transition`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target, rationale: `Moderator action: ${target}. Evidence and lifecycle conditions were reviewed.`, evidence_verified: target === "NOTICE_SENT" }) }); setMessage(`Report ${report.id.slice(0, 8)} moved to ${result.status}.`); await cache.invalidateQueries({ queryKey: ["moderation"] }); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Transition was not allowed."); }
+    setMessage("");
+    try {
+      const result = await api<{ status: string }>(
+        `/moderation/reports/${report.id}/transition`,
+        token,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            target,
+            rationale: rationale.trim().length >= 10 ? rationale : `Moderator action: ${target}.`,
+            evidence_verified: target === "NOTICE_SENT" || report.evidence_verified,
+          }),
+        },
+      );
+      setMessage(`Report ${report.id.slice(0, 8)} transitioned to ${result.status}.`);
+      await cache.invalidateQueries({ queryKey: ["moderation"] });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Transition was not allowed.",
+      );
+    }
   }
-  async function inspect(report: ModerationReport): Promise<void> { setFailure(""); try { const detail = await api<{ narrative: string; evidence: string }>(`/moderation/reports/${report.id}`, token); setReview({ id: report.id, ...detail }); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Restricted material is unavailable."); } }
-  const next: Record<string, string> = { REPORTED: "UNDER_REVIEW", UNDER_REVIEW: "NOTICE_SENT", NOTICE_SENT: "CONFIRMED", CONFIRMED: "BLACKLISTED" };
-  return <Page title="Moderator review queue" subtitle="Evidence access is restricted. A blacklist decision is gated by independent corroboration and notice."><section className="panel"><h2>Queue</h2><p className="muted">Signed in as {user.email}. Material is decrypted only after you explicitly open a report and is never cached.</p>{queue.isPending && <p role="status">Loading restricted queue…</p>}{queue.error && <Alert error message={queue.error.message} />}{queue.data?.items.length === 0 && <p>No reports need review.</p>}{queue.data?.items.map((report) => <article className="share-row" key={report.id}><div><span className="badge badge--neutral">{report.status}</span><p><strong>{report.category}</strong></p><small>Evidence SHA-256: {report.evidence_hash.slice(0, 16)}… · verified: {report.evidence_verified ? "yes" : "no"}</small>{review?.id === report.id && <div className="restricted-evidence"><strong>Restricted review material</strong><p>{review.narrative}</p><pre>{review.evidence}</pre></div>}</div><div><button className="secondary" type="button" onClick={() => inspect(report)}>Review material</button>{next[report.status] && <button type="button" onClick={() => transition(report, next[report.status])}>Move to {next[report.status].replace("_", " ")}</button>}</div></article>)}{message && <Alert message={message} />}{failure && <Alert message={failure} error />}</section></Page>;
+
+  async function inspect(report: ModerationReport): Promise<void> {
+    setFailure("");
+    if (review?.id === report.id) {
+      setReview(null);
+      return;
+    }
+    try {
+      const detail = await api<{ narrative: string; evidence: string }>(
+        `/moderation/reports/${report.id}`,
+        token,
+      );
+      setReview({ id: report.id, ...detail });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Restricted material is unavailable.",
+      );
+    }
+  }
+
+  async function verifyAudit(): Promise<void> {
+    setAuditBusy(true);
+    setFailure("");
+    try {
+      const res = await api<AuditVerification>("/audit/verify", token);
+      setAudit(res);
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "Audit verification failed.");
+    } finally {
+      setAuditBusy(false);
+    }
+  }
+
+  const next: Record<string, string> = {
+    REPORTED: "UNDER_REVIEW",
+    UNDER_REVIEW: "NOTICE_SENT",
+    NOTICE_SENT: "CONFIRMED",
+    CONFIRMED: "BLACKLISTED",
+  };
+
+  return (
+    <Page
+      title={user.role === "SYSTEM_ADMIN" ? "Trust, safety & audit" : "Moderation queue"}
+      subtitle="Restricted evidence is decrypted on demand and every state transition requires independent gates."
+      eyebrow="Governance"
+    >
+      <div className="stack">
+        {user.role === "SYSTEM_ADMIN" && (
+          <section className="panel panel--elevated">
+            <h2>Audit hash-chain integrity</h2>
+            <p className="muted">
+              Verify cryptographic continuity across every recorded security and moderation event.
+            </p>
+            <button type="button" disabled={auditBusy} onClick={verifyAudit}>
+              {auditBusy ? "Verifying chain…" : "Verify audit chain"}
+            </button>
+            {audit && (
+              <Alert
+                variant={audit.valid ? "ok" : "error"}
+                message={
+                  audit.valid
+                    ? `Audit chain verified (${audit.checked} entries intact).`
+                    : `Integrity break detected at entry ${audit.first_broken_id} (checked ${audit.checked}).`
+                }
+              />
+            )}
+          </section>
+        )}
+
+        <section className="panel">
+          <h2>Moderation queue</h2>
+          <p className="muted">
+            Acting as {user.email}. Opening restricted evidence is logged to the audit chain.
+          </p>
+          <label htmlFor="mod-rationale">Decision rationale (recorded in audit log)</label>
+          <input
+            id="mod-rationale"
+            minLength={10}
+            value={rationale}
+            onChange={(event) => setRationale(event.target.value)}
+          />
+          {queue.isPending && <p role="status">Loading restricted queue…</p>}
+          {queue.error && <Alert variant="error" message={queue.error.message} />}
+          {queue.data?.items.length === 0 && <p className="muted">No reports await review.</p>}
+          {queue.data?.items.map((report) => (
+            <article className="share-row" key={report.id}>
+              <div style={{ flex: 1 }}>
+                <div className="row-actions">
+                  <span className="badge badge--neutral">{report.status}</span>
+                  <strong>{report.category}</strong>
+                </div>
+                <small>
+                  Evidence SHA-256: <code>{report.evidence_hash.slice(0, 16)}…</code> · verified:{" "}
+                  {report.evidence_verified ? "yes" : "no"}
+                </small>
+                {review?.id === report.id && (
+                  <div className="restricted-evidence">
+                    <strong>Restricted review material</strong>
+                    <p>{review.narrative}</p>
+                    <pre>{review.evidence}</pre>
+                  </div>
+                )}
+              </div>
+              <div className="row-actions">
+                <button className="secondary" type="button" onClick={() => inspect(report)}>
+                  {review?.id === report.id ? "Hide material" : "Review material"}
+                </button>
+                {next[report.status] && (
+                  <button type="button" onClick={() => transition(report, next[report.status])}>
+                    Move to {next[report.status].replace("_", " ")}
+                  </button>
+                )}
+                {report.status !== "DISMISSED" && (
+                  <button
+                    className="danger"
+                    type="button"
+                    onClick={() => transition(report, "DISMISSED")}
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+          {message && <Alert message={message} variant="ok" />}
+          {failure && <Alert message={failure} variant="error" />}
+        </section>
+      </div>
+    </Page>
+  );
 }
+
 function IssuerWorkspace({ token }: { token: string }): JSX.Element {
-  const [candidateId, setCandidateId] = useState(""); const [title, setTitle] = useState(""); const [baseMinor, setBaseMinor] = useState(""); const [currency, setCurrency] = useState("INR"); const [notice, setNotice] = useState(""); const [failure, setFailure] = useState("");
-  async function issue(event: FormEvent<HTMLFormElement>): Promise<void> { event.preventDefault(); setFailure(""); try { const result = await api<{ id: string; verify_path: string; note: string }>("/issuer/offers", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidate_user_id: candidateId, title, base_minor: Number(baseMinor), currency }) }); setNotice(`Signed offer issued. Public verification link: ${window.location.origin}${result.verify_path}. ${result.note}`); setTitle(""); setBaseMinor(""); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Could not issue the offer."); } }
-  return <Page title="Issue a signed offer" subtitle="Company-scoped HR administrators can issue a signed record that candidates and verifiers can check."><section className="panel panel--narrow"><form onSubmit={issue}><label htmlFor="candidate-id">Candidate user ID</label><input id="candidate-id" required minLength={36} maxLength={36} value={candidateId} onChange={(event) => setCandidateId(event.target.value)} /><label htmlFor="offer-title">Role title</label><input id="offer-title" required minLength={2} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} /><label htmlFor="base-minor">Annual base (minor currency units)</label><input id="base-minor" type="number" required min="0" max="10000000000" inputMode="numeric" value={baseMinor} onChange={(event) => setBaseMinor(event.target.value)} /><label htmlFor="issue-currency">Currency</label><select id="issue-currency" value={currency} onChange={(event) => setCurrency(event.target.value)}><option>INR</option><option>USD</option><option>EUR</option><option>GBP</option></select><p className="muted">For INR, ₹1,800,000 is entered as 180000000 paise. Domain ownership and key status are checked by the server.</p><button type="submit">Issue signed offer</button></form>{notice && <Alert message={notice} />}{failure && <Alert message={failure} error />}</section></Page>;
+  const cache = useQueryClient();
+  const [candidateId, setCandidateId] = useState("");
+  const [title, setTitle] = useState("");
+  const [baseMinor, setBaseMinor] = useState("");
+  const [currency, setCurrency] = useState("INR");
+  const [verifyUrl, setVerifyUrl] = useState("");
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const issued = useQuery({
+    queryKey: ["issued-offers"],
+    queryFn: () => api<{ items: IssuedOffer[] }>("/issuer/offers", token),
+  });
+
+  async function issue(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setFailure("");
+    setNotice("");
+    setVerifyUrl("");
+    setBusy(true);
+    try {
+      const result = await api<{ id: string; verify_path: string; note: string }>(
+        "/issuer/offers",
+        token,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            candidate_user_id: candidateId.trim(),
+            title,
+            base_minor: Number(baseMinor),
+            currency,
+          }),
+        },
+      );
+      setVerifyUrl(`${window.location.origin}${result.verify_path}`);
+      setNotice(`Signed offer issued. ${result.note}`);
+      setTitle("");
+      setBaseMinor("");
+      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error ? requestError.message : "Could not issue the offer.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(offerId: string): Promise<void> {
+    setFailure("");
+    try {
+      await api(`/issuer/offers/${offerId}/revoke`, token, { method: "POST" });
+      setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
+      await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+    } catch (err) {
+      setFailure(err instanceof Error ? err.message : "Could not revoke offer.");
+    }
+  }
+
+  return (
+    <Page
+      title="Issuer console"
+      subtitle="Sign authoritative offers with your company’s Ed25519 key and revoke them instantly if withdrawn."
+      eyebrow="HR Administration"
+    >
+      <div className="grid grid--bento">
+        <section className="panel panel--elevated">
+          <h2>Issue signed offer</h2>
+          <form onSubmit={issue}>
+            <label htmlFor="candidate-id">Candidate User ID (UUID)</label>
+            <input
+              id="candidate-id"
+              required
+              minLength={36}
+              maxLength={36}
+              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+              value={candidateId}
+              onChange={(event) => setCandidateId(event.target.value)}
+            />
+            <label htmlFor="offer-title">Role title</label>
+            <input
+              id="offer-title"
+              required
+              minLength={2}
+              maxLength={120}
+              placeholder="Senior Software Engineer"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+            <div className="field-grid">
+              <div>
+                <label htmlFor="base-minor">Annual base (minor units)</label>
+                <input
+                  id="base-minor"
+                  type="number"
+                  required
+                  min="0"
+                  max="10000000000"
+                  inputMode="numeric"
+                  value={baseMinor}
+                  onChange={(event) => setBaseMinor(event.target.value)}
+                />
+              </div>
+              <div>
+                <label htmlFor="issue-currency">Currency</label>
+                <select
+                  id="issue-currency"
+                  value={currency}
+                  onChange={(event) => setCurrency(event.target.value)}
+                >
+                  <option>INR</option>
+                  <option>USD</option>
+                  <option>EUR</option>
+                  <option>GBP</option>
+                </select>
+              </div>
+            </div>
+            <p className="muted">
+              Example: ₹1,800,000 INR is entered as <code>180000000</code> paise. Domain ownership
+              and signer key status are enforced server-side.
+            </p>
+            <button disabled={busy} type="submit">
+              {busy ? "Signing record…" : "Sign & issue offer"}
+            </button>
+          </form>
+          {notice && <Alert message={notice} variant="ok" />}
+          {verifyUrl && (
+            <div className="detail-box">
+              <p>
+                <strong>Public verification URL:</strong>{" "}
+                <a href={verifyUrl} target="_blank" rel="noreferrer">
+                  {verifyUrl}
+                </a>
+              </p>
+              <CopyButton value={verifyUrl} label="Copy verification link" />
+            </div>
+          )}
+          {failure && <Alert message={failure} variant="error" />}
+        </section>
+
+        <section className="panel">
+          <h2>Company issued offers</h2>
+          {issued.isPending && <p>Loading issued records…</p>}
+          {issued.data?.items.length === 0 && (
+            <p className="muted">No offers have been issued by your company yet.</p>
+          )}
+          {issued.data?.items.map((item) => (
+            <article className="share-row" key={item.id}>
+              <div>
+                <div className="row-actions">
+                  <span
+                    className={`badge ${item.state === "REVOKED" ? "badge--red" : "badge--green"}`}
+                  >
+                    {item.state}
+                  </span>
+                  <strong>{item.title}</strong>
+                </div>
+                <small>
+                  {item.issued_at
+                    ? `Issued ${new Date(item.issued_at).toLocaleDateString()}`
+                    : "Issued"}
+                  {item.verify_path && (
+                    <>
+                      {" "}
+                      · <Link to={item.verify_path}>Public status</Link>
+                    </>
+                  )}
+                </small>
+              </div>
+              <div className="row-actions">
+                {item.verify_path && (
+                  <CopyButton
+                    value={`${window.location.origin}${item.verify_path}`}
+                    label="Copy link"
+                  />
+                )}
+                {item.state !== "REVOKED" && (
+                  <button className="danger" type="button" onClick={() => revoke(item.id)}>
+                    Revoke
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </section>
+      </div>
+    </Page>
+  );
 }
+
 function VerifierWorkspace({ token }: { token: string }): JSX.Element {
-  const [identifier, setIdentifier] = useState(""); const [matches, setMatches] = useState<Array<{ status: string; category: string; decision_date: string }> | null>(null); const [failure, setFailure] = useState("");
-  async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> { event.preventDefault(); setFailure(""); try { const result = await api<{ matches: Array<{ status: string; category: string; decision_date: string }> }>(`/blacklist?identifier=${encodeURIComponent(identifier)}`, token); setMatches(result.matches); } catch (requestError) { setFailure(requestError instanceof Error ? requestError.message : "Could not complete the restricted lookup."); } }
-  return <Page title="Restricted sender check" subtitle="Verifier access returns decision status only—never report narratives or evidence."><section className="panel panel--narrow"><form onSubmit={lookup}><label htmlFor="sender-identifier">Company, recruiter, email, or phone</label><input id="sender-identifier" required minLength={3} value={identifier} onChange={(event) => setIdentifier(event.target.value)} /><button type="submit">Check restricted records</button></form>{failure && <Alert error message={failure} />}{matches && <div aria-live="polite"><h2>Result</h2>{matches.length === 0 ? <p>No confirmed restricted record was found.</p> : matches.map((match, index) => <article className="share-row" key={`${match.status}-${index}`}><span className="badge badge--red">{match.status}</span><p>{match.category} · decision {new Date(match.decision_date).toLocaleDateString()}</p></article>)}</div>}</section></Page>;
+  const [identifier, setIdentifier] = useState("");
+  const [matches, setMatches] = useState<Array<{
+    status: string;
+    category: string;
+    decision_date: string;
+  }> | null>(null);
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setFailure("");
+    setBusy(true);
+    try {
+      const result = await api<{
+        matches: Array<{ status: string; category: string; decision_date: string }>;
+      }>(`/blacklist?identifier=${encodeURIComponent(identifier)}`, token);
+      setMatches(result.matches);
+    } catch (requestError) {
+      setFailure(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not complete the restricted lookup.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Page
+      title="Restricted sender lookup"
+      subtitle="Returns confirmed moderation status only—never raw report narratives or candidate evidence."
+      eyebrow="Verifier Access"
+    >
+      <section className="panel panel--narrow panel--elevated">
+        <form onSubmit={lookup}>
+          <label htmlFor="sender-identifier">Company, recruiter, email, or phone</label>
+          <input
+            id="sender-identifier"
+            required
+            minLength={3}
+            placeholder="sender@domain.example"
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
+          />
+          <button disabled={busy} type="submit">
+            {busy ? "Querying…" : "Check restricted records"}
+          </button>
+        </form>
+        {failure && <Alert variant="error" message={failure} />}
+        {matches && (
+          <div aria-live="polite" style={{ marginTop: "1rem" }}>
+            <h2>Lookup result</h2>
+            {matches.length === 0 ? (
+              <Alert variant="ok" message="No confirmed restricted record was found." />
+            ) : (
+              matches.map((match, index) => (
+                <article className="share-row" key={`${match.status}-${index}`}>
+                  <span className="badge badge--red">{match.status}</span>
+                  <p>
+                    {match.category} · decision{" "}
+                    {new Date(match.decision_date).toLocaleDateString()}
+                  </p>
+                </article>
+              ))
+            )}
+          </div>
+        )}
+      </section>
+    </Page>
+  );
 }
-function RoleScreen({ user, token }: { user: User; token: string }): JSX.Element { if (user.role === "MODERATOR" || user.role === "SYSTEM_ADMIN") return <ModeratorQueue token={token} user={user} />; if (user.role === "HR_ADMIN") return <IssuerWorkspace token={token} />; if (user.role === "VERIFIER") return <VerifierWorkspace token={token} />; return <Page title={`${user.role.replace("_", " ")} workspace`} subtitle="Server authorization controls every privileged action."><section className="panel"><h2>Restricted workspace</h2><p>Signed in as {user.email}.</p></section></Page>; }
-function PublicVerify(): JSX.Element { const { publicId = "" } = useParams(); const result = useQuery({ queryKey: ["public", publicId], queryFn: () => api<{ status: string; company: string; issue_date: string; identity: string }>(`/verify/${publicId}`), retry: false }); return <main className="public-page" id="main-content"><p className="eyebrow">OfferSecure verification</p><h1>Issuer status</h1>{result.isPending && <p>Checking status…</p>}{result.error && <Alert error message="This verification link is unavailable." />}{result.data && <section className="panel"><p><strong>Status:</strong> {result.data.status}</p><p><strong>Company:</strong> {result.data.company}</p><p><strong>Issue date:</strong> {result.data.issue_date}</p><p><strong>Identity:</strong> {result.data.identity}</p><p className="muted">A valid signature proves issuance, not employer intent.</p></section>}</main>; }
-function Workspace({ token, user, signOut }: { token: string; user: User; signOut: () => void }): JSX.Element { const navigate = useNavigate(); async function logout(): Promise<void> { await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined); signOut(); navigate("/"); } return <><a className="skip" href="#main-content">Skip to main content</a><header className="app-header"><NavLink className="brand" to="/"><span>OfferSecure</span><small>Trust every offer. Consent every pay.</small></NavLink><nav aria-label="Primary navigation"><NavLink to="/">Check offer</NavLink><NavLink to="/offers">My offers</NavLink>{user.role === "CANDIDATE" && <><NavLink to="/passport">Passport</NavLink><NavLink to="/report">Report fraud</NavLink></>}<NavLink to="/workspace">Workspace</NavLink></nav><div className="account"><span>{user.email}</span><button className="button-link" type="button" onClick={logout}>Sign out</button></div></header><Routes><Route path="/" element={<CheckOffer token={token} />} /><Route path="/offers" element={<Offers token={token} />} /><Route path="/passport" element={user.role === "CANDIDATE" ? <Passport token={token} /> : <Navigate to="/workspace" />} /><Route path="/report" element={user.role === "CANDIDATE" ? <Report token={token} /> : <Navigate to="/workspace" />} /><Route path="/workspace" element={<RoleScreen user={user} token={token} />} /><Route path="*" element={<Navigate to="/" />} /></Routes></>; }
-function RootApp(): JSX.Element { const [session, setSession] = useState<{ token: string; user: User } | null>(null); useEffect(() => { let active = true; api<{ access_token: string }>("/auth/refresh", undefined, { method: "POST" }).then(async (answer) => { const user = await api<User>("/me", answer.access_token); if (active) setSession({ token: answer.access_token, user }); }).catch(() => undefined); return () => { active = false; }; }, []); return session ? <Workspace token={session.token} user={session.user} signOut={() => setSession(null)} /> : <Auth onReady={(token, user) => setSession({ token, user })} />; }
+
+function RoleScreen({ user, token }: { user: User; token: string }): JSX.Element {
+  if (user.role === "MODERATOR" || user.role === "SYSTEM_ADMIN") {
+    return <ModeratorQueue token={token} user={user} />;
+  }
+  if (user.role === "HR_ADMIN") {
+    return <IssuerWorkspace token={token} />;
+  }
+  if (user.role === "VERIFIER") {
+    return <VerifierWorkspace token={token} />;
+  }
+  return <CandidateWorkspace token={token} user={user} />;
+}
+
+function PublicVerify(): JSX.Element {
+  const { publicId = "" } = useParams();
+  const result = useQuery({
+    queryKey: ["public", publicId],
+    queryFn: () =>
+      api<{ status: string; company: string; issue_date: string; identity: string }>(
+        `/verify/${publicId}`,
+      ),
+    retry: false,
+  });
+
+  const badgeClass =
+    result.data?.status === "ACTIVE"
+      ? "badge--green"
+      : result.data?.status === "REVOKED"
+        ? "badge--red"
+        : "badge--yellow";
+
+  return (
+    <main className="public-page" id="main-content">
+      <p className="eyebrow">OfferSecure · Cryptographic Verification</p>
+      <h1>Issuer attestation status</h1>
+      {result.isPending && <p role="status">Verifying Ed25519 signature…</p>}
+      {result.error && <Alert variant="error" message="This verification link is unavailable." />}
+      {result.data && (
+        <section className="panel panel--elevated">
+          <p>
+            <span className={`badge ${badgeClass}`}>{result.data.status}</span>
+          </p>
+          <div className="kv-list">
+            <div className="kv-item">
+              <span>Issuing company</span>
+              <strong>{result.data.company}</strong>
+            </div>
+            <div className="kv-item">
+              <span>Issue date</span>
+              <strong>{result.data.issue_date}</strong>
+            </div>
+            <div className="kv-item">
+              <span>Candidate identity</span>
+              <strong>{result.data.identity}</strong>
+            </div>
+          </div>
+          <p className="muted">
+            A valid cryptographic signature proves authentic issuance by the named company, not
+            future employer intent.
+          </p>
+        </section>
+      )}
+    </main>
+  );
+}
+
+function Workspace({
+  token,
+  user,
+  signOut,
+}: {
+  token: string;
+  user: User;
+  signOut: () => void;
+}): JSX.Element {
+  const navigate = useNavigate();
+  async function logout(): Promise<void> {
+    await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+    signOut();
+    navigate("/");
+  }
+
+  return (
+    <div className="app-shell">
+      <a className="skip" href="#main-content">
+        {copy.skip}
+      </a>
+      <aside className="sidebar">
+        <div>
+          <NavLink className="brand" to="/">
+            <span className="brand-mark" aria-hidden="true">
+              O
+            </span>
+            <span className="brand-text">
+              <span>{copy.appName}</span>
+              <small>Trust &amp; Pay Vault</small>
+            </span>
+          </NavLink>
+          <nav className="sidebar-nav" aria-label="Primary navigation">
+            {(user.role === "CANDIDATE" || user.role === "HR_ADMIN") && (
+              <>
+                <NavLink to="/">{copy.nav.verify}</NavLink>
+                <NavLink to="/offers">{copy.nav.offers}</NavLink>
+              </>
+            )}
+            {user.role === "CANDIDATE" && (
+              <>
+                <NavLink to="/passport">{copy.nav.passport}</NavLink>
+                <NavLink to="/report">{copy.nav.reports}</NavLink>
+                <NavLink to="/workspace">{copy.nav.account}</NavLink>
+              </>
+            )}
+            {user.role !== "CANDIDATE" && (
+              <NavLink to="/workspace">
+                {user.role === "HR_ADMIN"
+                  ? copy.nav.issuer
+                  : user.role === "VERIFIER"
+                    ? copy.nav.verifier
+                    : copy.nav.moderation}
+              </NavLink>
+            )}
+          </nav>
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="account-pill">
+            <strong>{user.email}</strong>
+            <span className="badge badge--neutral">{user.role}</span>
+          </div>
+          <button className="button-link" type="button" onClick={logout}>
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      <Routes>
+        <Route
+          path="/"
+          element={
+            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
+              <CheckOffer token={token} />
+            ) : (
+              <Navigate to="/workspace" />
+            )
+          }
+        />
+        <Route
+          path="/offers"
+          element={
+            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
+              <Offers token={token} />
+            ) : (
+              <Navigate to="/workspace" />
+            )
+          }
+        />
+        <Route
+          path="/passport"
+          element={user.role === "CANDIDATE" ? <Passport token={token} /> : <Navigate to="/workspace" />}
+        />
+        <Route
+          path="/report"
+          element={user.role === "CANDIDATE" ? <Report token={token} /> : <Navigate to="/workspace" />}
+        />
+        <Route path="/workspace" element={<RoleScreen user={user} token={token} />} />
+        <Route path="*" element={<Navigate to="/" />} />
+      </Routes>
+    </div>
+  );
+}
+
+function RootApp(): JSX.Element {
+  const [session, setSession] = useState<{ token: string; user: User } | null>(null);
+  useEffect(() => {
+    let active = true;
+    api<{ access_token: string }>("/auth/refresh", undefined, { method: "POST" })
+      .then(async (answer) => {
+        const user = await api<User>("/me", answer.access_token);
+        if (active) setSession({ token: answer.access_token, user });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return session ? (
+    <Workspace token={session.token} user={session.user} signOut={() => setSession(null)} />
+  ) : (
+    <Auth onReady={(token, user) => setSession({ token, user })} />
+  );
+}
+
 const client = new QueryClient();
-createRoot(document.getElementById("root")!).render(<QueryClientProvider client={client}><BrowserRouter><Routes><Route path="/verify/:publicId" element={<PublicVerify />} /><Route path="*" element={<RootApp />} /></Routes></BrowserRouter></QueryClientProvider>);
+createRoot(document.getElementById("root")!).render(
+  <QueryClientProvider client={client}>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/verify/:publicId" element={<PublicVerify />} />
+        <Route path="/share/:token" element={<PublicShare />} />
+        <Route path="*" element={<RootApp />} />
+      </Routes>
+    </BrowserRouter>
+  </QueryClientProvider>,
+);

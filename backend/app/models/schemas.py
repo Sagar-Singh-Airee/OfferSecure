@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.entities import BlacklistState, Role
 
@@ -18,6 +18,12 @@ class RegisterRequest(StrictModel):
     email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(min_length=12, max_length=128)
     role: Role = Field(default=Role.CANDIDATE, strict=False)
+
+    @field_validator("email")
+    @classmethod
+    def normalise_email(cls, value: str) -> str:
+        """Store emails lowercase to prevent duplicate accounts via case variation."""
+        return value.strip().lower()
 
 
 class LoginRequest(StrictModel):

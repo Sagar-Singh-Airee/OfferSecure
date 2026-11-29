@@ -9,11 +9,14 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.core.config import Settings
 
-_PASSWORDS = PasswordHasher()
+# Argon2id with explicit, conservative memory/time parameters to future-proof
+# password storage. Tune m_cost and t_cost for your production deployment budget.
+_PASSWORDS = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
 
 def hash_password(password: str) -> str:
@@ -22,17 +25,29 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password_hash: str, password: str) -> bool:
-    """Verify an Argon2id password without exposing verifier errors."""
+    """Verify an Argon2id password, returning False on any mismatch or hash error."""
     try:
         return _PASSWORDS.verify(password_hash, password)
-    except Exception:
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+    except Exception:  # noqa: BLE001 — absorb unexpected argon2 errors without leaking info
         return False
 
 
 def issue_access_token(subject: str, role: str, settings: Settings) -> str:
-    """Issue a short-lived signed HS256 access token."""
-    expiry = datetime.now(UTC) + timedelta(minutes=settings.access_token_minutes)
-    return jwt.encode({"sub": subject, "role": role, "exp": expiry}, settings.jwt_secret, algorithm="HS256")
+    """Issue a short-lived HS256 JWT with 'iat' and 'jti' claims to prevent replay."""
+    now = datetime.now(UTC)
+    return jwt.encode(
+        {
+            "sub": subject,
+            "role": role,
+            "iat": now,
+            "jti": secrets.token_hex(16),
+            "exp": now + timedelta(minutes=settings.access_token_minutes),
+        },
+        settings.jwt_secret,
+        algorithm="HS256",
+    )
 
 
 def decode_access_token(token: str, settings: Settings) -> dict[str, str]:

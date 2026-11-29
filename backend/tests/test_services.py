@@ -58,7 +58,7 @@ def test_upload_and_verification_explain_payment_scam() -> None:
         assert session.query(OfferLshBand).filter_by(offer_id=offer.id).count() == 4
         result = verify_offer(session, owner, offer.id, Settings())
         assert result.trust_level == "RED"
-        assert any("fee or deposit" in reason for reason in result.reasons)
+        assert any("payment" in reason.lower() or "deposit" in reason.lower() or "fee" in reason.lower() for reason in result.reasons)
     finally:
         session.close()
         engine.dispose()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from fastapi import APIRouter, Cookie, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Cookie, Depends, File, Query, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -149,11 +149,31 @@ async def upload_offer_endpoint(
 
 @router.get("/offers")
 def list_offers_endpoint(
-    user: User = Depends(current_user), session: Session = Depends(get_session)
-) -> dict[str, list[dict[str, object]]]:
-    """List only the current user's offers, newest first, without document bytes."""
-    offers = session.scalars(select(Offer).where(Offer.owner_id == user.id).order_by(Offer.created_at.desc())).all()
-    return {"items": [{"id": item.id, "state": item.state.value, "trust_level": item.trust_level.value if item.trust_level else None, "risk_score": item.risk_score, "created_at": item.created_at} for item in offers]}
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    """List only the current user's offers, newest first, paginated, without document bytes."""
+    offers = session.scalars(
+        select(Offer).where(Offer.owner_id == user.id).order_by(Offer.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": item.id,
+                "filename": item.filename,
+                "public_id": item.public_id,
+                "state": item.state.value,
+                "trust_level": item.trust_level.value if item.trust_level else None,
+                "risk_score": item.risk_score,
+                "created_at": item.created_at,
+            }
+            for item in offers
+        ],
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/offers/{offer_id}")
@@ -164,7 +184,16 @@ def get_offer_endpoint(
 ) -> dict[str, object]:
     """Return an offer only to its owner, with parsed information but no file bytes."""
     offer = owned_offer(session, offer_id, user)
-    return {"id": offer.id, "state": offer.state.value, "trust_level": offer.trust_level, "risk_score": offer.risk_score, "parsed": json.loads(offer.parsed_json)}
+    return {
+        "id": offer.id,
+        "filename": offer.filename,
+        "public_id": offer.public_id,
+        "state": offer.state.value,
+        "trust_level": offer.trust_level.value if offer.trust_level else None,
+        "risk_score": offer.risk_score,
+        "created_at": offer.created_at,
+        "parsed": json.loads(offer.parsed_json),
+    }
 
 
 @router.post("/offers/{offer_id}/verify")
@@ -177,6 +206,27 @@ def verify_offer_endpoint(
     """Run transparent deterministic risk assessment for an owned document."""
     result = verify_offer(session, user, offer_id, settings)
     return {"label": "Risk assessment", "risk_score": result.risk_score, "trust_level": result.trust_level, "reasons": result.reasons, "limit": "Signals are assistive; a signature proves issuance, not employer intent."}
+
+
+@router.get("/offers/{offer_id}/signals")
+def offer_signals_endpoint(
+    offer_id: str,
+    user: User = Depends(require_roles(Role.CANDIDATE, Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Return the full per-signal breakdown so the UI can render each check's name, severity, and evidence."""
+    offer = owned_offer(session, offer_id, user)
+    if not offer.assessment_json:
+        from app.core.errors import DomainError  # noqa: PLC0415
+
+        raise DomainError(409, "Assessment not ready", "Run /verify first to generate a risk assessment.")
+    stored = json.loads(offer.assessment_json)
+    return {
+        "risk_score": offer.risk_score,
+        "trust_level": offer.trust_level.value if offer.trust_level else None,
+        "signals": stored.get("signals", []),
+        "reasons": stored.get("reasons", []),
+    }
 
 
 @router.post("/offers/{offer_id}/ai-explanation")
@@ -209,11 +259,20 @@ def create_share_endpoint(
 
 @router.get("/shares")
 def list_shares_endpoint(
-    user: User = Depends(require_roles(Role.CANDIDATE)), session: Session = Depends(get_session)
-) -> dict[str, list[dict[str, object]]]:
+    user: User = Depends(require_roles(Role.CANDIDATE)),
+    session: Session = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
     """List a candidate's active/revoked shares without ever exposing stored values or tokens."""
-    consents = session.scalars(select(Consent).where(Consent.owner_id == user.id).order_by(Consent.created_at.desc())).all()
-    return {"items": [{"id": consent.id, "offer_id": consent.offer_id, "recipient": consent.recipient, "state": consent.state.value, "expires_at": consent.expires_at, "view_count": consent.view_count, "view_cap": consent.view_cap, "fields": json.loads(consent.fields_json)} for consent in consents]}
+    consents = session.scalars(
+        select(Consent).where(Consent.owner_id == user.id).order_by(Consent.created_at.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [{"id": consent.id, "offer_id": consent.offer_id, "recipient": consent.recipient, "state": consent.state.value, "expires_at": consent.expires_at, "view_count": consent.view_count, "view_cap": consent.view_cap, "fields": json.loads(consent.fields_json)} for consent in consents],
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/shares/{token}")
@@ -244,6 +303,35 @@ def report_endpoint(
     """File a hash-evidenced fraud report."""
     report = create_report(session, user, request, settings)
     return {"id": report.id, "status": report.status.value}
+
+
+@router.get("/issuer/offers")
+def list_issued_offers_endpoint(
+    user: User = Depends(require_roles(Role.HR_ADMIN)),
+    session: Session = Depends(get_session),
+) -> dict[str, list[dict[str, object]]]:
+    """List company-scoped signed offers issued by this HR tenant without exposing candidate PII."""
+    if not user.company_id:
+        return {"items": []}
+    offers = session.scalars(
+        select(Offer).where(Offer.company_id == user.company_id).order_by(Offer.created_at.desc())
+    ).all()
+    items: list[dict[str, object]] = []
+    for item in offers:
+        parsed = json.loads(item.parsed_json) if item.parsed_json else {}
+        items.append(
+            {
+                "id": item.id,
+                "public_id": item.public_id,
+                "verify_path": f"/verify/{item.public_id}" if item.public_id else None,
+                "state": item.state.value,
+                "title": parsed.get("title", "Offer"),
+                "currency": parsed.get("currency"),
+                "issued_at": item.issued_at,
+                "revoked_at": item.revoked_at,
+            }
+        )
+    return {"items": items}
 
 
 @router.post("/issuer/offers", status_code=201)
@@ -296,10 +384,18 @@ def blacklist_lookup_endpoint(
 def moderation_queue_endpoint(
     _: User = Depends(require_roles(Role.MODERATOR, Role.SYSTEM_ADMIN)),
     session: Session = Depends(get_session),
-) -> dict[str, list[dict[str, object]]]:
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
     """Return the restricted moderator queue with evidence integrity metadata only."""
     reports = moderator_queue(session)
-    return {"items": [{"id": report.id, "status": report.status.value, "category": report.category, "evidence_hash": report.evidence_hash, "evidence_verified": report.evidence_verified, "created_at": report.created_at} for report in reports]}
+    page = reports[offset : offset + limit]
+    return {
+        "items": [{"id": report.id, "status": report.status.value, "category": report.category, "evidence_hash": report.evidence_hash, "evidence_verified": report.evidence_verified, "created_at": report.created_at} for report in page],
+        "total": len(reports),
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.post("/moderation/reports/{report_id}/transition")

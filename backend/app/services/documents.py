@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 
 from sqlalchemy import select
@@ -17,6 +18,20 @@ from app.domain.comp_normalizer import parse_amount
 from app.domain.fingerprint import lsh_bands, sha256_fingerprint, simhash64
 from app.models.entities import Offer, OfferLshBand, OfferState, User
 from app.services.audit import append_audit
+
+# Allowlist of safe file extensions; anything else gets stripped.
+_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".webp"})
+
+
+def _safe_extension(filename: str) -> str:
+    """Return only an allowlisted file extension; falls back to empty string.
+
+    Strips directory components, URL queries, and null bytes to prevent
+    path-traversal, null-byte injection, and content-sniffing attacks.
+    """
+    clean = os.path.basename(filename.replace("\\", "/")).split("?")[0].replace("\x00", "")
+    ext = os.path.splitext(clean)[1].lower()
+    return ext if ext in _ALLOWED_EXTENSIONS else ""
 
 
 def _parsed_fields(text: str) -> dict[str, object]:
@@ -41,7 +56,9 @@ def create_offer(session: Session, owner: User, filename: str, content: bytes, o
     simhash = simhash64(text)
     offer = Offer(
         owner_id=owner.id,
-        filename="document",  # original potentially sensitive filename is deliberately not retained
+        # Retain only a sanitised extension, never the original filename which may
+        # contain PII, path traversal sequences, or attacker-controlled metadata.
+        filename=_safe_extension(filename),
         encrypted_blob=encrypt(document.content, settings.master_key_bytes(), owner.id.encode()),
         fingerprint=fingerprint,
         simhash=simhash if simhash < 2**63 else simhash - 2**64,
