@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from base64 import urlsafe_b64decode
 from functools import lru_cache
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEMO_JWT_SECRET = "demo-only-secret-change-me-before-production"  # noqa: S105 - explicit startup sentinel, never a production secret
@@ -41,6 +42,13 @@ class Settings(BaseSettings):
     blacklist_notice_days: int = Field(default=7, ge=1, le=30)
     auth_rate_limit_per_minute: int = Field(default=10, ge=1, le=100)
     sensitive_rate_limit_per_minute: int = Field(default=30, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def adapt_serverless_sqlite(self) -> Settings:
+        """Use /tmp for SQLite when running in a read-only serverless container (e.g. Vercel)."""
+        if os.getenv("VERCEL") and self.database_url == "sqlite:///./offersecure.db":
+            self.database_url = "sqlite:////tmp/offersecure.db"
+        return self
 
     @field_validator("cors_origins")
     @classmethod

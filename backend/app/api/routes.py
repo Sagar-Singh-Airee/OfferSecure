@@ -67,6 +67,18 @@ from app.services.verification import saved_assessment, verify_offer
 router = APIRouter()
 
 
+@router.get("/", include_in_schema=False)
+def root_endpoint() -> dict[str, str]:
+    """Return service metadata for root health checks."""
+    return {"service": "OfferSecure API", "status": "ok", "docs": "/docs"}
+
+
+@router.get("/health", include_in_schema=False)
+def health_endpoint() -> dict[str, str]:
+    """Lightweight liveness check for deployment platforms."""
+    return {"status": "ok"}
+
+
 def _set_refresh_cookie(response: Response, refresh_token: str, settings: Settings) -> None:
     """Set the only cookie-authenticated capability with a narrow path and secure defaults."""
     response.set_cookie(
