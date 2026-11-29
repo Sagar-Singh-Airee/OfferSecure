@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildKeyRing, getSettings } from "../config.js";
 import { runOptionalOcr } from "../ocr.js";
+import { AppStore } from "../store.js";
 
 describe("OCR adapter and runtime configuration", () => {
   const originalEnv = { ...process.env };
@@ -41,8 +42,13 @@ describe("OCR adapter and runtime configuration", () => {
     expect(failed.status).toBe("FAILED");
   });
 
-  it("enforces production secrets, supports MASTER_KEYS rotation, and uses /tmp on Vercel", () => {
+  it("enforces production secrets (via ENV or NODE_ENV), skips demo seeding in production, and supports MASTER_KEYS rotation", async () => {
     process.env.ENV = "production";
+    process.env.JWT_SECRET = "demo-only-secret-change-me-before-production";
+    expect(() => getSettings()).toThrow(/JWT_SECRET/);
+
+    delete process.env.ENV;
+    process.env.NODE_ENV = "production";
     process.env.JWT_SECRET = "demo-only-secret-change-me-before-production";
     expect(() => getSettings()).toThrow(/JWT_SECRET/);
 
@@ -50,6 +56,14 @@ describe("OCR adapter and runtime configuration", () => {
     process.env.MASTER_KEY = "ZGVtby1vbmx5LTMyLWJ5dGUtbWFzdGVyLWtleS0xMjM=";
     process.env.MASTER_KEYS = "";
     expect(() => getSettings()).toThrow(/MASTER_KEY/);
+
+    process.env.MASTER_KEY = "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+    const prodSettings = getSettings();
+    expect(prodSettings.env).toBe("production");
+    const prodStore = new AppStore(":memory:");
+    await prodStore.seedDemoData(prodSettings);
+    expect(prodStore.users.size).toBe(0);
+    expect(prodStore.companies.size).toBe(0);
 
     const keyBytes = Buffer.alloc(32, 7);
     const v2Key = Buffer.alloc(32, 9).toString("base64url");

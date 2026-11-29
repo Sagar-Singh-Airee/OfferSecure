@@ -93,9 +93,15 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
       // Compact snapshot and verify WAL is truncated while records stay intact
       s2.compactSnapshotSync();
       expect(fs.readFileSync(s2.walFilePath, "utf8")).toBe("");
+
+      // Simulate crash-truncated trailing WAL line alongside a valid append
+      s2.appendAudit(null, "wal.delta.three", { step: "3" });
+      await s2.flushAsync();
+      fs.appendFileSync(s2.walFilePath, '{"corrupt":\n', "utf8");
+
       const s3 = new AppStore(dbFile);
       expect(s3.loadFromDisk()).toBe(true);
-      expect(s3.auditEvents).toHaveLength(2);
+      expect(s3.auditEvents).toHaveLength(3);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -486,6 +492,33 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
         expect(unauthAppeal.status).toBe(403);
       }
 
+      // Domain-level /blacklist query matches email-based blacklisted report (scamdomain.example -> hr@scamdomain.example)
+      const domainBlacklistRes = await fetch(`${baseUrl}/blacklist?identifier=scamdomain.example`, {
+        headers: { Authorization: `Bearer ${verifierToken}` },
+      });
+      expect(domainBlacklistRes.status).toBe(200);
+      const domainBlacklistJson = (await domainBlacklistRes.json()) as { matches: Array<{ status: string }> };
+      expect(domainBlacklistJson.matches.length).toBeGreaterThanOrEqual(1);
+
+      // Unrelated HR_ADMIN (acme.com) cannot appeal a report against scamdomain.example (403)
+      const hrToken = await loginAs("hr@acme.test");
+      const crossTenantHrAppeal = await fetch(`${baseUrl}/reports/${repList!.id}/appeal`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hrToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ rationale: "Unrelated HR admin attempting to appeal another domain." }),
+      });
+      expect(crossTenantHrAppeal.status).toBe(403);
+
+      // Browser HTML refresh on /offers and /offers/:id passes through without returning JSON 401
+      const offersHtmlPass = await fetch(`${baseUrl}/offers`, {
+        headers: { Accept: "text/html,application/xhtml+xml" },
+      });
+      expect(offersHtmlPass.status).toBe(404); // Express API router called next() cleanly to SPA middleware
+      const offersJsonReject = await fetch(`${baseUrl}/offers`, {
+        headers: { Accept: "application/json" },
+      });
+      expect(offersJsonReject.status).toBe(401);
+
       const appealRes = await fetch(`${baseUrl}/reports/${repList!.id}/appeal`, {
         method: "POST",
         headers: { Authorization: `Bearer ${aliceToken}`, "Content-Type": "application/json" },
@@ -505,6 +538,19 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
       });
       expect(removedRes.status).toBe(200);
       expect((await removedRes.json()) as { status: string }).toMatchObject({ status: "REMOVED" });
+
+      // Directory cache invalidates cleanly after REMOVED transition
+      const dirAfterRemove = await fetch(`${baseUrl}/directory/summary`, {
+        headers: { Authorization: `Bearer ${verifierToken}` },
+      });
+      const dirAfterJson = (await dirAfterRemove.json()) as {
+        blacklist_advisories: Array<{ reference_id: string }>;
+      };
+      expect(
+        dirAfterJson.blacklist_advisories.some(
+          (entry) => entry.reference_id === repList!.identifier_hash.slice(0, 12),
+        ),
+      ).toBe(false);
     });
   });
 
@@ -626,5 +672,146 @@ describe("Upgraded OfferSecure capabilities (PDF extraction, WAL, key rotation, 
     );
     expect(completed.status).toBe("COMPLETED");
     expect(completed.text).toContain("Acme Corp");
+  });
+
+  it("enforces request-id sanitization, signed-offer verification clarity, cross-account guards, self-demotion block, and permanent key revocation", async () => {
+    const settings = {
+      ...getSettings(),
+      dataFilePath: ":memory:",
+      authRateLimitPerMinute: 100,
+    };
+    const store = new AppStore(":memory:");
+    await store.seedDemoData(settings);
+    const app = createExpressApp(settings, store);
+    const srv = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    const signIn = async (email: string): Promise<string> => {
+      const res = await fetch(`${url}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "demo-password-change-me" }),
+      });
+      return ((await res.json()) as { access_token: string }).access_token;
+    };
+
+    try {
+      // Unsafe x-request-id is never echoed; a clean UUID is issued instead
+      const badReqIdRes = await fetch(`${url}/health`, {
+        headers: { "x-request-id": "bad id with spaces; <script>" },
+      });
+      const echoed = badReqIdRes.headers.get("x-request-id") ?? "";
+      expect(echoed).toMatch(/^[0-9a-f-]{36}$/i);
+
+      const aliceToken = await signIn("alice@example.test");
+      const verifierToken = await signIn("verifier@example.test");
+      const hrToken = await signIn("hr@acme.test");
+      const adminToken = await signIn("admin@example.test");
+      const aliceMe = (await (
+        await fetch(`${url}/me`, { headers: { Authorization: `Bearer ${aliceToken}` } })
+      ).json()) as { id: string };
+      const adminMe = (await (
+        await fetch(`${url}/me`, { headers: { Authorization: `Bearer ${adminToken}` } })
+      ).json()) as { id: string };
+
+      // Uploaded offer returns 409 on /ai-explanation prior to /verify
+      const upForm = new FormData();
+      upForm.append(
+        "file",
+        new Blob(
+          [
+            buildCompressedPdf(
+              "BT /F1 12 Tf 50 700 Td (Employer: Acme Corp) Tj 50 680 Td (Base Salary: INR 1800000) Tj 50 660 Td (Contact: hr@acme.com) Tj ET",
+            ),
+          ],
+          { type: "application/pdf" },
+        ),
+        "pending.pdf",
+      );
+      const upRes = await fetch(`${url}/offers`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}` },
+        body: upForm,
+      });
+      expect(upRes.status).toBe(201);
+      const uploaded = (await upRes.json()) as { id: string };
+      const preAi = await fetch(`${url}/offers/${uploaded.id}/ai-explanation`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${aliceToken}` },
+      });
+      expect(preAi.status).toBe(409);
+
+      // Verifier cannot attach Alice's offer_id to a fraud report
+      const crossReport = await fetch(`${url}/reports`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${verifierToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          offer_id: uploaded.id,
+          category: "fake recruiter",
+          identifier: "scam@probe.example",
+          description: "Attempting to probe another account's offer UUID.",
+          evidence: "probe",
+        }),
+      });
+      expect(crossReport.status).toBe(404);
+
+      // Signed HR offer evaluates cleanly as GREEN without false missing-domain warnings
+      const signed = (await (
+        await fetch(`${url}/issuer/offers`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hrToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            candidate_user_id: aliceMe.id,
+            title: "Principal Architect",
+            base_minor: 300_000_000,
+            currency: "INR",
+          }),
+        })
+      ).json()) as { id: string };
+      const signedVerify = (await (
+        await fetch(`${url}/offers/${signed.id}/verify`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${aliceToken}` },
+        })
+      ).json()) as { trust_level: string; risk_score: number; reasons: string[] };
+      expect(signedVerify.trust_level).toBe("GREEN");
+      expect(signedVerify.risk_score).toBe(0);
+      expect(signedVerify.reasons.some((r) => r.includes("No corporate email domain"))).toBe(false);
+
+      // Admin cannot self-demote and cannot attach a nonexistent company_id
+      const selfDemote = await fetch(`${url}/admin/users/${adminMe.id}/role`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "CANDIDATE" }),
+      });
+      expect(selfDemote.status).toBe(409);
+
+      const badCompany = await fetch(`${url}/admin/users/${aliceMe.id}/role`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role: "HR_ADMIN",
+          company_id: "00000000-0000-4000-8000-000000000999",
+        }),
+      });
+      expect(badCompany.status).toBe(404);
+
+      // Permanently revoked company key cannot be resurrected by rotate-key
+      const revokeCompany = await fetch(`${url}/issuer/company/revoke-key`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hrToken}` },
+      });
+      expect(revokeCompany.status).toBe(200);
+      const blockedRotate = await fetch(`${url}/issuer/company/rotate-key`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hrToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ revoke_previous: false }),
+      });
+      expect(blockedRotate.status).toBe(409);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

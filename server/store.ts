@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppSettings } from "./config.js";
-import { encryptEnvelope, generateEd25519KeyPair, hashPassword, randomToken } from "./crypto.js";
+import { encryptEnvelope, generateEd25519KeyPair, hashPassword, randomToken, sha256Hex } from "./crypto.js";
 import type { BlacklistState, Role } from "./domain.js";
 import type {
   AuditEvent,
@@ -82,6 +82,8 @@ export class AppStore {
   private pendingWalLines: string[] = [];
   private walChain: Promise<void> = Promise.resolve();
   private walDirReady = false;
+  private verifiedCompaniesCache: ReturnType<AppStore["computeVerifiedCompanies"]> | null = null;
+  private blacklistAdvisoriesCache: ReturnType<AppStore["computeBlacklistAdvisories"]> | null = null;
 
   constructor(dataFilePath = ":memory:") {
     this.dataFilePath = dataFilePath;
@@ -192,11 +194,13 @@ export class AppStore {
 
   addCompany(company: Company): void {
     this.indexCompany(company);
+    this.verifiedCompaniesCache = null;
     this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
   saveCompany(company: Company): void {
     this.indexCompany(company);
+    this.verifiedCompaniesCache = null;
     this.appendWal({ op: "company", data: serializeCompany(company) });
   }
 
@@ -273,11 +277,13 @@ export class AppStore {
 
   addFraudReport(report: FraudReport): void {
     this.indexFraudReport(report);
+    this.blacklistAdvisoriesCache = null;
     this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
   saveReport(report: FraudReport): void {
     this.indexFraudReport(report);
+    this.blacklistAdvisoriesCache = null;
     this.appendWal({ op: "report", data: serializeReport(report) });
   }
 
@@ -303,13 +309,24 @@ export class AppStore {
     return list;
   }
 
+  findReportsByDomainHash(domainHash: string): FraudReport[] {
+    const ids = this.reportsByDomainHash.get(domainHash);
+    if (!ids) return [];
+    const list: FraudReport[] = [];
+    for (const id of ids) {
+      const row = this.fraudReports.get(id);
+      if (row) list.push(row);
+    }
+    return list;
+  }
+
   /**
    * Checks whether a sender email domain matches an active BLACKLISTED or UPHELD fraud record.
    */
   hasBlacklistedDomain(domain: string): boolean {
     const norm = domain.trim().toLowerCase();
     if (!norm) return false;
-    const domainHash = crypto.createHash("sha256").update(norm, "utf8").digest("hex");
+    const domainHash = sha256Hex(norm);
     const isActiveBlacklist = (r: FraudReport) => r.status === "BLACKLISTED" || r.status === "UPHELD";
     if (this.findReportsByIdentifierHash(domainHash).some(isActiveBlacklist)) {
       return true;
@@ -323,10 +340,7 @@ export class AppStore {
     return false;
   }
 
-  /**
-   * Lists domain-verified companies with active (non-revoked) Ed25519 signing keys.
-   */
-  listVerifiedCompanies(): Array<{
+  private computeVerifiedCompanies(): Array<{
     id: string;
     name: string;
     domain: string;
@@ -346,9 +360,22 @@ export class AppStore {
   }
 
   /**
-   * Summarizes confirmed blacklisted/upheld fraud records without exposing raw identifiers or PII.
+   * Lists domain-verified companies with active (non-revoked) Ed25519 signing keys (cached O(1) read).
    */
-  listBlacklistAdvisories(): Array<{
+  listVerifiedCompanies(): Array<{
+    id: string;
+    name: string;
+    domain: string;
+    key_version: number;
+    created_at: string;
+  }> {
+    if (!this.verifiedCompaniesCache) {
+      this.verifiedCompaniesCache = this.computeVerifiedCompanies();
+    }
+    return this.verifiedCompaniesCache;
+  }
+
+  private computeBlacklistAdvisories(): Array<{
     reference_id: string;
     category: string;
     status: BlacklistState;
@@ -399,6 +426,22 @@ export class AppStore {
       }));
   }
 
+  /**
+   * Summarizes confirmed blacklisted/upheld fraud records without exposing raw identifiers or PII (cached O(1) read).
+   */
+  listBlacklistAdvisories(): Array<{
+    reference_id: string;
+    category: string;
+    status: BlacklistState;
+    corroborated_reports: number;
+    decision_date: string;
+  }> {
+    if (!this.blacklistAdvisoriesCache) {
+      this.blacklistAdvisoriesCache = this.computeBlacklistAdvisories();
+    }
+    return this.blacklistAdvisoriesCache;
+  }
+
   findUserByEmail(email: string): User | undefined {
     return this.usersByEmail.get(email.trim().toLowerCase());
   }
@@ -443,7 +486,7 @@ export class AppStore {
   }
 
   private auditHash(previous: string, canonical: string): string {
-    return crypto.createHash("sha256").update(previous + canonical, "utf8").digest("hex");
+    return sha256Hex(previous + canonical);
   }
 
   /**
@@ -509,10 +552,10 @@ export class AppStore {
     while (this.pendingWalLines.length > 0) {
       const batch = this.pendingWalLines.splice(0).join("");
       if (!this.walDirReady) {
-        await fs.promises.mkdir(path.dirname(this.dataFilePath), { recursive: true });
+        await fs.promises.mkdir(path.dirname(this.dataFilePath), { recursive: true, mode: 0o700 });
         this.walDirReady = true;
       }
-      await fs.promises.appendFile(this.walFilePath, batch, "utf8");
+      await fs.promises.appendFile(this.walFilePath, batch, { encoding: "utf8", mode: 0o600 });
     }
   }
 
@@ -557,7 +600,7 @@ export class AppStore {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") return;
     this.pendingWalLines = [];
     const dir = path.dirname(this.dataFilePath);
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.walDirReady = true;
     const snapshot: SerializedSnapshot = {
       version: 2,
@@ -570,10 +613,10 @@ export class AppStore {
       auditEvents: this.auditEvents.map((a) => serializeAudit(a)),
     };
     const tmpPath = `${this.dataFilePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(snapshot), "utf8");
+    fs.writeFileSync(tmpPath, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmpPath, this.dataFilePath);
     if (fs.existsSync(this.walFilePath)) {
-      fs.writeFileSync(this.walFilePath, "", "utf8");
+      fs.writeFileSync(this.walFilePath, "", { encoding: "utf8", mode: 0o600 });
     }
     this.walCount = 0;
   }
@@ -598,6 +641,8 @@ export class AppStore {
     this.consents.clear();
     this.fraudReports.clear();
     this.auditEvents = [];
+    this.verifiedCompaniesCache = null;
+    this.blacklistAdvisoriesCache = null;
 
     this.usersByEmail.clear();
     this.usersByFirebaseUid.clear();
@@ -633,7 +678,13 @@ export class AppStore {
       for (const line of walRaw.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const entry = JSON.parse(trimmed) as WalEntry;
+        let entry: WalEntry;
+        try {
+          entry = JSON.parse(trimmed) as WalEntry;
+        } catch {
+          console.warn("Skipping corrupted/partial WAL line during recovery.");
+          continue;
+        }
         replayed += 1;
         switch (entry.op) {
           case "user":
@@ -673,13 +724,18 @@ export class AppStore {
   }
 
   /**
-   * Seeds local demo accounts and Acme Corp issuer keys without overwriting persisted state.
+   * Hydrates persisted disk state and, strictly outside production, seeds local demo
+   * accounts and Acme Corp issuer keys without overwriting existing records.
    */
   async seedDemoData(settings: AppSettings): Promise<void> {
     if (this.seeded) return;
     this.seeded = true;
 
     this.loadFromDisk();
+
+    if (settings.env === "production") {
+      return;
+    }
 
     let company = this.findCompanyByDomain("acme.com");
     if (!company) {

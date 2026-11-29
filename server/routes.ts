@@ -21,19 +21,20 @@ export function createApiRouter(settings: AppSettings, appStore: AppStore = stor
   router.use((req: Request, res: Response, next: NextFunction) => {
     const p = req.path;
     const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const isHtmlNavigation =
+      req.method === "GET" &&
+      Boolean(req.headers.accept?.includes("text/html") && !req.headers.accept?.includes("application/json"));
     let bucket: [string, number] | null = null;
     if (["/auth/login", "/auth/register", "/auth/firebase/exchange", "/auth/refresh", "/auth/session"].includes(p)) {
       bucket = ["auth", settings.authRateLimitPerMinute];
-    } else if (
-      p.startsWith("/verify/") &&
-      !(req.headers.accept?.includes("text/html") && !req.headers.accept?.includes("application/json"))
-    ) {
+    } else if (p.startsWith("/verify/") && !isHtmlNavigation) {
       bucket = ["public-verify", settings.publicVerifyPerMinute];
     } else if (
-      ["/offers", "/reports", "/shares", "/blacklist", "/directory/summary"].includes(p) ||
-      p.startsWith("/offers/") ||
-      p.startsWith("/shares/") ||
-      p.startsWith("/moderation/")
+      ((["/offers", "/reports", "/shares", "/blacklist", "/directory/summary"].includes(p) ||
+        p.startsWith("/offers/") ||
+        p.startsWith("/shares/") ||
+        p.startsWith("/moderation/")) &&
+        !(isHtmlNavigation && (p === "/offers" || p.startsWith("/offers/"))))
     ) {
       bucket = ["sensitive", settings.sensitiveRateLimitPerMinute];
     }

@@ -201,10 +201,22 @@ export function issuerSignatureValid(offer: Offer, appStore: AppStore): boolean 
     return verifyEd25519(company.public_key, payload, offer.issuer_signature);
   }
   const archived = company.previous_public_keys?.find((k) => k.version === offerVersion);
-  if (archived && !archived.revoked) {
-    return verifyEd25519(archived.public_key, payload, offer.issuer_signature);
+  return Boolean(archived && !archived.revoked && verifyEd25519(archived.public_key, payload, offer.issuer_signature));
+}
+
+/**
+ * Resolves the issuing Company linked to an authenticated HR_ADMIN user,
+ * throwing explicit domain errors when onboarding is incomplete.
+ */
+export function getHrCompany(user: User, appStore: AppStore): Company {
+  if (!user.company_id) {
+    throw new DomainError(409, "Company required", "No company is associated with this HR account.");
   }
-  return verifyEd25519(company.public_key, payload, offer.issuer_signature);
+  const company = appStore.companies.get(user.company_id);
+  if (!company) {
+    throw new DomainError(404, "Not found", "Resource not found.");
+  }
+  return company;
 }
 
 /**
@@ -261,11 +273,15 @@ export function getIssuedOfferForArtifact(
 }
 
 /**
- * Computes the effective request origin from forwarded protocol and host headers.
+ * Computes the effective request origin from sanitized forwarded protocol and host headers.
  */
 export function requestOrigin(req: Request): string {
-  const proto = (req.headers["x-forwarded-proto"] as string | undefined) || req.protocol || "http";
-  const host = req.headers.host || "localhost:3000";
+  const forwarded = typeof req.headers["x-forwarded-proto"] === "string"
+    ? req.headers["x-forwarded-proto"].split(",")[0]?.trim().toLowerCase()
+    : "";
+  const proto = forwarded === "https" || forwarded === "http" ? forwarded : req.protocol || "http";
+  const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+  const host = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : "localhost:3000";
   return `${proto}://${host}`;
 }
 

@@ -40,6 +40,12 @@ export function createAdminRouter(settings: AppSettings, appStore: AppStore): ex
       throw new DomainError(404, "Not found", "Resource not found.");
     }
     const { role, company_id } = parseWithSchema(updateUserRoleSchema, req.body ?? {});
+    if (actor.id === target.id && role !== "SYSTEM_ADMIN") {
+      throw new DomainError(409, "Operation rejected", "System administrators cannot demote their own active role.");
+    }
+    if (company_id !== undefined && company_id !== null && !appStore.companies.has(company_id)) {
+      throw new DomainError(404, "Not found", "Referenced company was not found.");
+    }
     target.role = role;
     if (company_id !== undefined) {
       target.company_id = company_id;
@@ -71,9 +77,11 @@ export function createAdminRouter(settings: AppSettings, appStore: AppStore): ex
     if (!company) {
       throw new DomainError(404, "Not found", "Resource not found.");
     }
-    company.key_revoked = true;
-    appStore.saveCompany(company);
-    appStore.appendAudit(actor.id, "company.key_revoked", { company_id: company.id });
+    if (!company.key_revoked) {
+      company.key_revoked = true;
+      appStore.saveCompany(company);
+      appStore.appendAudit(actor.id, "company.key_revoked", { company_id: company.id });
+    }
     res.json({ id: company.id, status: "key_revoked" });
   });
 

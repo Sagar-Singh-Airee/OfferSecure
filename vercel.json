@@ -4,7 +4,7 @@
   "outputDirectory": "frontend/dist",
   "rewrites": [
     {
-      "source": "/(auth|offers|shares|me|reports|blacklist|issuer|moderation|admin|audit|health)(/.*)?",
+      "source": "/(auth|offers|shares|me|reports|blacklist|directory|issuer|moderation|admin|audit|health)(/.*)?",
       "destination": "/server.ts"
     },
     {

@@ -1,0 +1,187 @@
+import { FormEvent, useState } from "react";
+import type { CompanyProfile } from "../../api";
+import { Alert, CopyButton, LoadingSkeleton } from "../Ui";
+
+interface CompanyProfilePanelProps {
+  company: CompanyProfile | null;
+  isLoading: boolean;
+  isLoaded: boolean;
+  busy: string | null;
+  onOnboard: (name: string, domain: string) => Promise<void>;
+  onVerifyDomain: (simulateDemo: boolean) => Promise<void>;
+  onRotateKey: (revokePrevious: boolean) => Promise<void>;
+  onRevokeKey: () => Promise<void>;
+}
+
+/**
+ * Renders HR issuer company onboarding, DNS TXT ownership verification,
+ * and Ed25519 key rotation/revocation controls.
+ */
+export function CompanyProfilePanel({
+  company,
+  isLoading,
+  isLoaded,
+  busy,
+  onOnboard,
+  onVerifyDomain,
+  onRotateKey,
+  onRevokeKey,
+}: CompanyProfilePanelProps): JSX.Element {
+  const [companyName, setCompanyName] = useState("");
+  const [companyDomain, setCompanyDomain] = useState("");
+  const [revokePreviousOnRotate, setRevokePreviousOnRotate] = useState(false);
+
+  async function handleOnboard(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    await onOnboard(companyName.trim(), companyDomain.trim());
+  }
+
+  async function handleRotate(): Promise<void> {
+    await onRotateKey(revokePreviousOnRotate);
+    setRevokePreviousOnRotate(false);
+  }
+
+  return (
+    <section className="panel panel--elevated">
+      <h2>Company profile &amp; domain ownership</h2>
+      {isLoading && <LoadingSkeleton count={2} label="Loading company profile…" />}
+      {isLoaded && !company && (
+        <form onSubmit={handleOnboard}>
+          <p className="muted">
+            Register your company to generate an isolated Ed25519 signing key and DNS TXT
+            verification token.
+          </p>
+          <div className="field-grid">
+            <div>
+              <label htmlFor="co-name">Legal company name</label>
+              <input
+                id="co-name"
+                required
+                minLength={2}
+                maxLength={120}
+                placeholder="Acme Robotics Pvt Ltd"
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="co-domain">Corporate domain</label>
+              <input
+                id="co-domain"
+                required
+                minLength={3}
+                maxLength={120}
+                placeholder="acmerobotics.example"
+                value={companyDomain}
+                onChange={(e) => setCompanyDomain(e.target.value)}
+              />
+            </div>
+          </div>
+          <button type="submit" disabled={busy === "onboard"}>
+            {busy === "onboard" ? "Registering…" : "Onboard company & generate key"}
+          </button>
+        </form>
+      )}
+
+      {company && (
+        <div className="company-status-grid">
+          <dl className="kv-list">
+            <div className="kv-item">
+              <dt>Company</dt>
+              <dd>{company.name}</dd>
+            </div>
+            <div className="kv-item">
+              <dt>Domain</dt>
+              <dd>{company.domain}</dd>
+            </div>
+            <div className="kv-item">
+              <dt>Domain Status</dt>
+              <dd>
+                <span className={`badge ${company.domain_verified ? "badge--green" : "badge--yellow"}`}>
+                  {company.domain_verified ? "Verified" : "Pending DNS TXT"}
+                </span>
+              </dd>
+            </div>
+            <div className="kv-item">
+              <dt>Signing Key</dt>
+              <dd>
+                <span className={`badge ${company.key_revoked ? "badge--red" : "badge--green"}`}>
+                  {company.key_revoked ? "Revoked" : `Active Ed25519 (v${company.key_version ?? 1})`}
+                </span>
+              </dd>
+            </div>
+          </dl>
+
+          {!company.domain_verified && (
+            <div className="dns-box">
+              <strong>DNS TXT Verification Record</strong>
+              <div className="muted">
+                Host: <code>{company.dns_txt_host}</code>
+              </div>
+              <div className="mono-inline">
+                <code>{company.dns_txt_record}</code>
+                <CopyButton value={company.dns_txt_record} label="Copy TXT" />
+              </div>
+              <div className="action-row">
+                <button
+                  type="button"
+                  disabled={busy === "verify-dns"}
+                  onClick={() => void onVerifyDomain(false)}
+                >
+                  {busy === "verify-dns" ? "Checking DNS…" : "Check live DNS TXT"}
+                </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={busy === "verify-demo"}
+                  onClick={() => void onVerifyDomain(true)}
+                >
+                  {busy === "verify-demo" ? "Simulating…" : "Simulate verification (Demo)"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!company.key_revoked && (
+            <div>
+              <label className="checkbox-row" htmlFor="revoke-prev-keys">
+                <input
+                  id="revoke-prev-keys"
+                  type="checkbox"
+                  checked={revokePreviousOnRotate}
+                  onChange={(e) => setRevokePreviousOnRotate(e.target.checked)}
+                />
+                <span>Revoke prior signing keys on rotation (emergency key compromise)</span>
+              </label>
+              <div className="action-row">
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={busy === "rotate-key"}
+                  onClick={() => void handleRotate()}
+                >
+                  {busy === "rotate-key" ? "Rotating…" : "Rotate signing key"}
+                </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={busy === "revoke-key"}
+                  onClick={() => void onRevokeKey()}
+                >
+                  {busy === "revoke-key" ? "Revoking…" : "Revoke signing key"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {company.key_revoked && (
+            <Alert
+              variant="error"
+              message="This company signing key is permanently revoked. New offer issuance is disabled."
+            />
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

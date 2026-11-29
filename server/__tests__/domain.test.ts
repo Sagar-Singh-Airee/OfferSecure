@@ -132,5 +132,14 @@ describe("server domain logic", () => {
     const svg = renderVerificationQrSvg("https://example.test/verify/off_demo123", "off_demo123");
     expect(svg).toContain("<svg");
     expect(svg).toContain("off_demo123");
+    expect(svg).toContain('viewBox="0 0 ');
+    expect(svg).toContain("<rect x=\"32\" y=\"32\""); // top-left finder outer corner after 4-module (32px) quiet zone
+
+    const longSvg = renderVerificationQrSvg(
+      "https://offersecure.example.com/verify/off_0123456789abcdef0123456789abcdef_long_token",
+      "off_long",
+    );
+    expect(longSvg).toContain("<svg");
+    expect(longSvg.length).toBeGreaterThan(svg.length);
   });
 });

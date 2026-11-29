@@ -1,16 +1,17 @@
 import crypto from "node:crypto";
 import express, { type Request, type Response } from "express";
 import type { AppSettings } from "../config.js";
-import { decryptEnvelope, encryptEnvelope } from "../crypto.js";
+import { decryptEnvelope, encryptEnvelope, sha256Hex } from "../crypto.js";
 import { DomainError, transitionBlacklist, type BlacklistState } from "../domain.js";
 import {
   assertModerator,
   authenticate,
+  getOwnedOffer,
   hasCorroboration,
   noticeElapsed,
   requireRoles,
 } from "../http.js";
-import type { AppStore, FraudReport } from "../store.js";
+import type { AppStore, FraudReport, User } from "../store.js";
 import {
   appealReportSchema,
   blacklistQuerySchema,
@@ -36,6 +37,45 @@ function extractIdentifierDomain(identifier: string): string | null {
 }
 
 /**
+ * Determines whether the authenticated actor is authorized to submit an appeal:
+ * the original reporter, an authorized moderator/admin, or the HR admin owning the reported domain.
+ */
+function canAppealReport(user: User, report: FraudReport, appStore: AppStore): boolean {
+  if (report.reporter_id === user.id || user.role === "MODERATOR" || user.role === "SYSTEM_ADMIN") {
+    return true;
+  }
+  if (user.role === "HR_ADMIN" && user.company_id) {
+    const company = appStore.companies.get(user.company_id);
+    if (company) {
+      const companyDomainHash = sha256Hex(company.domain.trim().toLowerCase());
+      return (
+        report.identifier_domain_hash === companyDomainHash ||
+        report.identifier_hash === companyDomainHash
+      );
+    }
+  }
+  return false;
+}
+
+/**
+ * Queries confirmed (BLACKLISTED or UPHELD) fraud records matching an exact identifier
+ * or, when queried by bare domain, any corroborated email report on that domain.
+ */
+function findConfirmedBlacklistMatches(identifier: string, appStore: AppStore): FraudReport[] {
+  const norm = identifier.trim().toLowerCase();
+  const identifierHash = sha256Hex(norm);
+  const domain = extractIdentifierDomain(norm);
+  const byId = appStore.findReportsByIdentifierHash(identifierHash);
+  const byDomain = domain && domain === norm ? appStore.findReportsByDomainHash(identifierHash) : [];
+  const seen = new Set<string>();
+  return [...byId, ...byDomain].filter((r) => {
+    if (seen.has(r.id)) return false;
+    seen.add(r.id);
+    return r.status === "BLACKLISTED" || r.status === "UPHELD";
+  });
+}
+
+/**
  * Registers fraud reporting, appeals, blacklist screening, verified directory, and moderation routes.
  */
 export function createFraudRouter(settings: AppSettings, appStore: AppStore): express.Router {
@@ -47,15 +87,13 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
       createReportSchema,
       req.body ?? {},
     );
-    const evidenceHash = crypto.createHash("sha256").update(evidence, "utf8").digest("hex");
-    const identifierHash = crypto
-      .createHash("sha256")
-      .update(identifier.toLowerCase(), "utf8")
-      .digest("hex");
+    if (offer_id) {
+      getOwnedOffer(offer_id, user, appStore);
+    }
+    const evidenceHash = sha256Hex(evidence);
+    const identifierHash = sha256Hex(identifier.trim().toLowerCase());
     const domain = extractIdentifierDomain(identifier);
-    const identifierDomainHash = domain
-      ? crypto.createHash("sha256").update(domain, "utf8").digest("hex")
-      : null;
+    const identifierDomainHash = domain ? sha256Hex(domain) : null;
 
     const report: FraudReport = {
       id: crypto.randomUUID(),
@@ -99,10 +137,12 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
     if (!report) {
       throw new DomainError(404, "Not found", "Resource not found.");
     }
-    const allowedActor =
-      report.reporter_id === user.id || ["HR_ADMIN", "MODERATOR", "SYSTEM_ADMIN"].includes(user.role);
-    if (!allowedActor) {
-      throw new DomainError(403, "Forbidden", "Only the reporter or an authorized reviewer can file an appeal.");
+    if (!canAppealReport(user, report, appStore)) {
+      throw new DomainError(
+        403,
+        "Forbidden",
+        "Only the reporter, affected company HR admin, or an authorized reviewer can file an appeal.",
+      );
     }
     report.status = transitionBlacklist(report.status, "APPEALED");
     report.moderator_rationale = rationale;
@@ -114,13 +154,7 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
   router.get("/blacklist", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "VERIFIER", "HR_ADMIN", "MODERATOR", "SYSTEM_ADMIN");
     const { identifier } = parseWithSchema(blacklistQuerySchema, req.query);
-    const identifierHash = crypto
-      .createHash("sha256")
-      .update(identifier.toLowerCase(), "utf8")
-      .digest("hex");
-    const matches = appStore
-      .findReportsByIdentifierHash(identifierHash)
-      .filter((r) => r.status === "BLACKLISTED" || r.status === "UPHELD");
+    const matches = findConfirmedBlacklistMatches(identifier, appStore);
     if (user.role === "CANDIDATE") {
       res.json({
         caution: matches.length > 0,

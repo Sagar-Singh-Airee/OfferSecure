@@ -20,7 +20,7 @@ import {
   type TrustLevel,
 } from "../domain.js";
 import { authenticate, getOwnedOffer, issuerSignatureValid, requireRoles } from "../http.js";
-import type { AppStore, Offer } from "../store.js";
+import type { AppStore, Offer, User } from "../store.js";
 import { paginationQuerySchema, parseWithSchema, uuidSchema } from "../validation.js";
 
 const FREE_EMAILS = new Set([
@@ -34,7 +34,174 @@ const FREE_EMAILS = new Set([
   "rediffmail.com",
 ]);
 
-const KNOWN_DOMAINS = new Set(["acme.com", "globex.com", "megabank.com", "acme.test"]);
+const BASE_KNOWN_DOMAINS = new Set(["acme.com", "globex.com", "megabank.com"]);
+
+/**
+ * Checks whether an email domain is trusted via a live verified company record or,
+ * in non-production environments, baseline demonstration domains.
+ */
+function isTrustedDomain(domain: string, appStore: AppStore, env: string): boolean {
+  const registeredCo = appStore.findCompanyByDomain(domain);
+  if (registeredCo && registeredCo.domain_verified && !registeredCo.key_revoked) {
+    return true;
+  }
+  if (BASE_KNOWN_DOMAINS.has(domain)) {
+    return true;
+  }
+  return env !== "production" && domain === "acme.test";
+}
+
+/**
+ * Evaluates all deterministic fraud, readability, duplicate LSH, payment-request,
+ * and cryptographic signature signals for an uploaded or HR-issued offer.
+ */
+function evaluateOfferSignals(
+  offer: Offer,
+  owner: User,
+  appStore: AppStore,
+  settings: AppSettings,
+): Signal[] {
+  const parsed = safeParseJsonObject(offer.parsed_json);
+  const bands = lshBands(offer.simhash);
+  const candidates = appStore.findCrossAccountLshCandidates(owner.id, bands);
+  const issuingCompany = offer.company_id ? appStore.companies.get(offer.company_id) : undefined;
+  const domain =
+    typeof parsed.email_domain === "string"
+      ? parsed.email_domain
+      : issuingCompany?.domain ?? null;
+
+  const signals: Signal[] = [];
+
+  if (!domain) {
+    signals.push({
+      name: "domain",
+      weight: 10,
+      level: "RISK",
+      evidence: "missing",
+      explanation: "No corporate email domain was extracted from the offer.",
+    });
+  } else if (FREE_EMAILS.has(domain)) {
+    signals.push({
+      name: "domain",
+      weight: 45,
+      level: "HARD_RED_FLAG",
+      evidence: domain,
+      explanation: `A free-mail domain (${domain}) was used for a corporate offer — a strong fraud indicator.`,
+    });
+  } else if (!isTrustedDomain(domain, appStore, settings.env)) {
+    signals.push({
+      name: "domain",
+      weight: 15,
+      level: "RISK",
+      evidence: domain,
+      explanation: `The issuing domain (${domain}) is not registered in the verified company directory.`,
+    });
+  } else {
+    signals.push({
+      name: "domain",
+      weight: 10,
+      level: "POSITIVE",
+      evidence: domain,
+      explanation: "Email domain matches a registered and verified company.",
+    });
+  }
+
+  if (domain && appStore.hasBlacklistedDomain(domain)) {
+    signals.push({
+      name: "blacklist",
+      weight: 75,
+      level: "HARD_RED_FLAG",
+      evidence: domain,
+      explanation: `The sender domain (${domain}) is associated with a confirmed blacklisted fraud report.`,
+    });
+  }
+
+  if (typeof parsed.extraction_chars === "number" && parsed.extraction_chars < 20 && !offer.issuer_signature) {
+    const ocrStatus = typeof parsed.ocr_status === "string" ? parsed.ocr_status : "UNAVAILABLE";
+    signals.push({
+      name: "document_readability",
+      weight: 15,
+      level: "RISK",
+      evidence: `${parsed.extraction_chars} chars (OCR: ${ocrStatus})`,
+      explanation:
+        "Little or no machine-readable text could be extracted; upload a text-selectable PDF or configure external OCR for scanned documents.",
+    });
+  }
+
+  const exact = candidates.some((other) => other.fingerprint === offer.fingerprint);
+  const near = candidates.some(
+    (other) => hammingDistance(other.simhash, offer.simhash) <= settings.simhashDistanceThreshold,
+  );
+  if (exact) {
+    signals.push({
+      name: "duplicate",
+      weight: 40,
+      level: "RISK",
+      evidence: "exact",
+      explanation:
+        "This document's exact text was already uploaded by another account — potential offer recycling.",
+    });
+  } else if (near) {
+    signals.push({
+      name: "duplicate",
+      weight: 25,
+      level: "RISK",
+      evidence: "near",
+      explanation:
+        "A near-identical offer was found across accounts. Review differences carefully before accepting.",
+    });
+  } else {
+    signals.push({
+      name: "duplicate",
+      weight: 0,
+      level: "NEUTRAL",
+      evidence: "none",
+      explanation: "No matching or near-duplicate document found across the platform.",
+    });
+  }
+
+  if (parsed.payment_language) {
+    signals.push({
+      name: "payment_request",
+      weight: 70,
+      level: "HARD_RED_FLAG",
+      evidence: "matched",
+      explanation:
+        "This offer demands an upfront payment, deposit, or fee — the defining indicator of an employment scam.",
+    });
+  }
+
+  if (offer.issuer_signature) {
+    if (offer.state === "REVOKED") {
+      signals.push({
+        name: "issuer_signature",
+        weight: 70,
+        level: "HARD_RED_FLAG",
+        evidence: "revoked",
+        explanation: "The issuing company has revoked this offer — it is no longer valid.",
+      });
+    } else if (issuerSignatureValid(offer, appStore)) {
+      signals.push({
+        name: "issuer_signature",
+        weight: 30,
+        level: "POSITIVE",
+        evidence: "valid",
+        explanation:
+          "The Ed25519 issuer signature is cryptographically valid and the signing key is active.",
+      });
+    } else {
+      signals.push({
+        name: "issuer_signature",
+        weight: 70,
+        level: "HARD_RED_FLAG",
+        evidence: "invalid",
+        explanation: "The issuer signature could not be verified against the company's current public key.",
+      });
+    }
+  }
+
+  return signals;
+}
 
 /**
  * Registers candidate/HR offer upload, extraction, risk scoring, signal inspection, and AI explanation routes.
@@ -111,7 +278,12 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     }
   });
 
-  router.get("/offers", (req: Request, res: Response) => {
+  router.get("/offers", (req: Request, res: Response, next: NextFunction) => {
+    const accept = req.headers.accept ?? "";
+    if (accept.includes("text/html") && !accept.includes("application/json")) {
+      next();
+      return;
+    }
     const user = authenticate(req, settings, appStore);
     const { limit, offset } = parseWithSchema(paginationQuerySchema, req.query);
     const allOwned = appStore.listOffersForOwner(user.id);
@@ -127,7 +299,12 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     res.json({ items, total: allOwned.length, limit, offset });
   });
 
-  router.get("/offers/:offerId", (req: Request, res: Response) => {
+  router.get("/offers/:offerId", (req: Request, res: Response, next: NextFunction) => {
+    const accept = req.headers.accept ?? "";
+    if (accept.includes("text/html") && !accept.includes("application/json")) {
+      next();
+      return;
+    }
     const user = authenticate(req, settings, appStore);
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
@@ -147,140 +324,7 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
-    const parsed = safeParseJsonObject(offer.parsed_json);
-    const bands = lshBands(offer.simhash);
-    const candidates = appStore.findCrossAccountLshCandidates(user.id, bands);
-
-    const signals: Signal[] = [];
-    const domain = typeof parsed.email_domain === "string" ? parsed.email_domain : null;
-    const registeredCo = domain ? appStore.findCompanyByDomain(domain) : undefined;
-    if (!domain) {
-      signals.push({
-        name: "domain",
-        weight: 10,
-        level: "RISK",
-        evidence: "missing",
-        explanation: "No corporate email domain was extracted from the offer.",
-      });
-    } else if (FREE_EMAILS.has(domain)) {
-      signals.push({
-        name: "domain",
-        weight: 45,
-        level: "HARD_RED_FLAG",
-        evidence: domain,
-        explanation: `A free-mail domain (${domain}) was used for a corporate offer — a strong fraud indicator.`,
-      });
-    } else if (!KNOWN_DOMAINS.has(domain) && !(registeredCo && registeredCo.domain_verified && !registeredCo.key_revoked)) {
-      signals.push({
-        name: "domain",
-        weight: 15,
-        level: "RISK",
-        evidence: domain,
-        explanation: `The issuing domain (${domain}) is not registered in the verified company directory.`,
-      });
-    } else {
-      signals.push({
-        name: "domain",
-        weight: 10,
-        level: "POSITIVE",
-        evidence: domain,
-        explanation: "Email domain matches a registered and verified company.",
-      });
-    }
-
-    if (domain && appStore.hasBlacklistedDomain(domain)) {
-      signals.push({
-        name: "blacklist",
-        weight: 75,
-        level: "HARD_RED_FLAG",
-        evidence: domain,
-        explanation: `The sender domain (${domain}) is associated with a confirmed blacklisted fraud report.`,
-      });
-    }
-
-    if (typeof parsed.extraction_chars === "number" && parsed.extraction_chars < 20 && !offer.issuer_signature) {
-      const ocrStatus = typeof parsed.ocr_status === "string" ? parsed.ocr_status : "UNAVAILABLE";
-      signals.push({
-        name: "document_readability",
-        weight: 15,
-        level: "RISK",
-        evidence: `${parsed.extraction_chars} chars (OCR: ${ocrStatus})`,
-        explanation:
-          "Little or no machine-readable text could be extracted; upload a text-selectable PDF or configure external OCR for scanned documents.",
-      });
-    }
-
-    const exact = candidates.some((other) => other.fingerprint === offer.fingerprint);
-    const near = candidates.some(
-      (other) => hammingDistance(other.simhash, offer.simhash) <= settings.simhashDistanceThreshold,
-    );
-    if (exact) {
-      signals.push({
-        name: "duplicate",
-        weight: 40,
-        level: "RISK",
-        evidence: "exact",
-        explanation:
-          "This document's exact text was already uploaded by another account — potential offer recycling.",
-      });
-    } else if (near) {
-      signals.push({
-        name: "duplicate",
-        weight: 25,
-        level: "RISK",
-        evidence: "near",
-        explanation:
-          "A near-identical offer was found across accounts. Review differences carefully before accepting.",
-      });
-    } else {
-      signals.push({
-        name: "duplicate",
-        weight: 0,
-        level: "NEUTRAL",
-        evidence: "none",
-        explanation: "No matching or near-duplicate document found across the platform.",
-      });
-    }
-
-    if (parsed.payment_language) {
-      signals.push({
-        name: "payment_request",
-        weight: 70,
-        level: "HARD_RED_FLAG",
-        evidence: "matched",
-        explanation:
-          "This offer demands an upfront payment, deposit, or fee — the defining indicator of an employment scam.",
-      });
-    }
-
-    if (offer.issuer_signature) {
-      if (offer.state === "REVOKED") {
-        signals.push({
-          name: "issuer_signature",
-          weight: 70,
-          level: "HARD_RED_FLAG",
-          evidence: "revoked",
-          explanation: "The issuing company has revoked this offer — it is no longer valid.",
-        });
-      } else if (issuerSignatureValid(offer, appStore)) {
-        signals.push({
-          name: "issuer_signature",
-          weight: 30,
-          level: "POSITIVE",
-          evidence: "valid",
-          explanation:
-            "The Ed25519 issuer signature is cryptographically valid and the signing key is active.",
-        });
-      } else {
-        signals.push({
-          name: "issuer_signature",
-          weight: 70,
-          level: "HARD_RED_FLAG",
-          evidence: "invalid",
-          explanation: "The issuer signature could not be verified against the company's current public key.",
-        });
-      }
-    }
+    const signals = evaluateOfferSignals(offer, user, appStore, settings);
 
     const result = assess(signals);
     offer.risk_score = result.risk_score;
@@ -329,9 +373,12 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const offer = getOwnedOffer(offerId, user, appStore);
+    if (offer.trust_level === null) {
+      throw new DomainError(409, "Assessment not ready", "Run /verify first to generate a risk assessment.");
+    }
     const stored = safeParseJsonObject(offer.assessment_json) as { reasons?: string[] };
     const reasons = stored.reasons ?? [];
-    const trustLevel: TrustLevel = offer.trust_level ?? "YELLOW";
+    const trustLevel: TrustLevel = offer.trust_level;
     const riskScore = offer.risk_score ?? 0;
     const reason = reasons[0] ?? "No material risk signals were recorded.";
     res.json({

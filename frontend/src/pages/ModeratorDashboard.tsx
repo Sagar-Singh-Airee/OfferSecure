@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
@@ -9,16 +9,25 @@ import {
 } from "../api";
 import { Alert, LoadingSkeleton, Page } from "../components/Ui";
 
-const TRANSITION_TARGETS = [
-  "UNDER_REVIEW",
-  "NOTICE_SENT",
-  "CONFIRMED",
-  "BLACKLISTED",
-  "DISMISSED",
-  "UPHELD",
-  "REMOVED",
-] as const;
+/**
+ * Mirrors server-side report lifecycle state transitions so moderators only pick valid next steps.
+ */
+const VALID_NEXT_STATES: Record<string, readonly string[]> = {
+  SUBMITTED: ["UNDER_REVIEW"],
+  UNDER_REVIEW: ["NOTICE_SENT", "DISMISSED"],
+  NOTICE_SENT: ["CONFIRMED", "DISMISSED"],
+  CONFIRMED: ["BLACKLISTED", "DISMISSED"],
+  BLACKLISTED: ["REMOVED"],
+  APPEALED: ["UPHELD", "REMOVED"],
+  DISMISSED: [],
+  UPHELD: [],
+  REMOVED: [],
+};
 
+/**
+ * Moderator and System Admin review queue for encrypted fraud evidence,
+ * corroboration/notice-period gating, appeal adjudication, and audit-chain verification.
+ */
 export function ModeratorDashboard({ token, user }: { token: string; user: User }): JSX.Element {
   const cache = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -41,6 +50,17 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
     enabled: Boolean(selectedId),
     retry: false,
   });
+
+  const allowedTargets = useMemo(() => {
+    const status = detail.data?.status;
+    return status ? (VALID_NEXT_STATES[status] ?? []) : [];
+  }, [detail.data?.status]);
+
+  useEffect(() => {
+    if (allowedTargets.length > 0 && !allowedTargets.includes(target)) {
+      setTarget(allowedTargets[0]);
+    }
+  }, [allowedTargets, target]);
 
   async function applyTransition(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -131,9 +151,12 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={selectedId === item.id}
                   className={`list-row list-row--button ${selectedId === item.id ? "is-selected" : ""}`}
                   onClick={() => {
                     setSelectedId(item.id);
+                    setEvidenceVerified(item.evidence_verified);
+                    setRationale("");
                     setNotice("");
                     setFailure("");
                   }}
@@ -198,46 +221,53 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
                 </div>
               </dl>
 
-              <form onSubmit={applyTransition}>
-                <label htmlFor="mod-target">Next lifecycle state</label>
-                <select
-                  id="mod-target"
-                  value={target}
-                  onChange={(e) => setTarget(e.target.value)}
-                >
-                  {TRANSITION_TARGETS.map((state) => (
-                    <option key={state} value={state}>
-                      {state}
-                    </option>
-                  ))}
-                </select>
+              {allowedTargets.length === 0 ? (
+                <p className="muted">
+                  This report is in terminal state <strong>{detail.data.status}</strong>; no further
+                  transitions are permitted.
+                </p>
+              ) : (
+                <form onSubmit={applyTransition}>
+                  <label htmlFor="mod-target">Next lifecycle state</label>
+                  <select
+                    id="mod-target"
+                    value={target}
+                    onChange={(e) => setTarget(e.target.value)}
+                  >
+                    {allowedTargets.map((state) => (
+                      <option key={state} value={state}>
+                        {state}
+                      </option>
+                    ))}
+                  </select>
 
-                <label className="checkbox-row" htmlFor="mod-verified">
-                  <input
-                    id="mod-verified"
-                    type="checkbox"
-                    checked={evidenceVerified}
-                    onChange={(e) => setEvidenceVerified(e.target.checked)}
+                  <label className="checkbox-row" htmlFor="mod-verified">
+                    <input
+                      id="mod-verified"
+                      type="checkbox"
+                      checked={evidenceVerified}
+                      onChange={(e) => setEvidenceVerified(e.target.checked)}
+                    />
+                    Mark submitted evidence as verified
+                  </label>
+
+                  <label htmlFor="mod-rationale">Moderator rationale (recorded in audit log)</label>
+                  <textarea
+                    id="mod-rationale"
+                    required
+                    minLength={10}
+                    maxLength={1000}
+                    rows={3}
+                    placeholder="Document the evidence reviewed, corroboration check, or dismissal reason…"
+                    value={rationale}
+                    onChange={(e) => setRationale(e.target.value)}
                   />
-                  Mark submitted evidence as verified
-                </label>
 
-                <label htmlFor="mod-rationale">Moderator rationale (recorded in audit log)</label>
-                <textarea
-                  id="mod-rationale"
-                  required
-                  minLength={10}
-                  maxLength={1000}
-                  rows={3}
-                  placeholder="Document the evidence reviewed, corroboration check, or dismissal reason…"
-                  value={rationale}
-                  onChange={(e) => setRationale(e.target.value)}
-                />
-
-                <button type="submit" disabled={busy}>
-                  {busy ? "Recording decision…" : "Record moderation decision"}
-                </button>
-              </form>
+                  <button type="submit" disabled={busy}>
+                    {busy ? "Recording decision…" : "Record moderation decision"}
+                  </button>
+                </form>
+              )}
             </>
           )}
         </section>

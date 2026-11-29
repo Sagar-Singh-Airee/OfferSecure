@@ -4,6 +4,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Offer, type Share } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
 
+/**
+ * Candidate Pay Passport workspace for minting field-scoped, time-bounded, view-capped
+ * compensation shares and revoking active consent tokens.
+ */
 export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const offers = useQuery({
     queryKey: ["offers"],
@@ -19,6 +23,10 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const [offerId, setOfferId] = useState("");
   const [baseMode, setBaseMode] = useState("RANGE");
   const [bonusMode, setBonusMode] = useState("HIDDEN");
+  const [joiningBonusMode, setJoiningBonusMode] = useState("HIDDEN");
+  const [equityMode, setEquityMode] = useState("HIDDEN");
+  const [currencyMode, setCurrencyMode] = useState("EXACT");
+  const [frequencyMode, setFrequencyMode] = useState("EXACT");
   const [expiryDays, setExpiryDays] = useState(7);
   const [viewCap, setViewCap] = useState(10);
   const [createdToken, setCreatedToken] = useState("");
@@ -48,7 +56,10 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
           fields: [
             { name: "base", mode: baseMode },
             { name: "bonus", mode: bonusMode },
-            { name: "currency", mode: "EXACT" },
+            { name: "joining_bonus", mode: joiningBonusMode },
+            { name: "equity", mode: equityMode },
+            { name: "currency", mode: currencyMode },
+            { name: "frequency", mode: frequencyMode },
           ],
           expires_at: expiresAt,
           view_cap: viewCap,
@@ -146,6 +157,58 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
 
             <div className="field-grid">
               <div>
+                <label htmlFor="joining-bonus-mode">Joining bonus</label>
+                <select
+                  id="joining-bonus-mode"
+                  value={joiningBonusMode}
+                  onChange={(event) => setJoiningBonusMode(event.target.value)}
+                >
+                  <option value="HIDDEN">Hidden</option>
+                  <option value="RANGE">Masked range (±10%)</option>
+                  <option value="EXACT">Exact amount</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="equity-mode">Equity / ESOP</label>
+                <select
+                  id="equity-mode"
+                  value={equityMode}
+                  onChange={(event) => setEquityMode(event.target.value)}
+                >
+                  <option value="HIDDEN">Hidden</option>
+                  <option value="RANGE">Masked range (±10%)</option>
+                  <option value="EXACT">Exact summary</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="field-grid">
+              <div>
+                <label htmlFor="currency-mode">Currency code</label>
+                <select
+                  id="currency-mode"
+                  value={currencyMode}
+                  onChange={(event) => setCurrencyMode(event.target.value)}
+                >
+                  <option value="EXACT">Exact</option>
+                  <option value="HIDDEN">Hidden</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="frequency-mode">Pay frequency</label>
+                <select
+                  id="frequency-mode"
+                  value={frequencyMode}
+                  onChange={(event) => setFrequencyMode(event.target.value)}
+                >
+                  <option value="EXACT">Exact</option>
+                  <option value="HIDDEN">Hidden</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="field-grid">
+              <div>
                 <label htmlFor="expiry-days">Expires in (days)</label>
                 <input
                   id="expiry-days"
@@ -171,8 +234,12 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
 
             <p className="preview">
               <strong>Disclosure preview:</strong> {recipient || "The recipient"} will see base
-              salary as <strong>{baseMode.toLowerCase()}</strong> and bonus as{" "}
-              <strong>{bonusMode.toLowerCase()}</strong> for {expiryDays} day(s), capped at{" "}
+              salary as <strong>{baseMode.toLowerCase()}</strong>, bonus as{" "}
+              <strong>{bonusMode.toLowerCase()}</strong>, joining bonus as{" "}
+              <strong>{joiningBonusMode.toLowerCase()}</strong>, equity as{" "}
+              <strong>{equityMode.toLowerCase()}</strong>, currency as{" "}
+              <strong>{currencyMode.toLowerCase()}</strong>, and frequency as{" "}
+              <strong>{frequencyMode.toLowerCase()}</strong> for {expiryDays} day(s), capped at{" "}
               {viewCap} view(s).
             </p>
             <button disabled={!offerId || busy} type="submit">

@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type User } from "../api";
 import { Alert, useDocumentTitle } from "../components/Ui";
@@ -19,6 +19,10 @@ const DEMO_ACCOUNTS = [
   { label: "System Admin", email: "admin@example.test" },
 ] as const;
 
+/**
+ * Authentication entry page supporting credential sign-in, self-registration,
+ * keyboard-accessible mode tabs, passphrase strength feedback, and optional Firebase SSO.
+ */
 export function AuthPage({ onReady }: { onReady: (token: string, user: User) => void }): JSX.Element {
   const [searchParams, setSearchParams] = useSearchParams();
   const [registering, setRegistering] = useState(searchParams.get("mode") === "register");
@@ -29,6 +33,8 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const signInTabRef = useRef<HTMLButtonElement>(null);
+  const registerTabRef = useRef<HTMLButtonElement>(null);
 
   const strength = useMemo(() => passwordStrength(password), [password]);
 
@@ -36,6 +42,23 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
     setRegistering(nextRegistering);
     setMessage("");
     setSearchParams(nextRegistering ? { mode: "register" } : {}, { replace: true });
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      const next = !registering;
+      switchMode(next);
+      (next ? registerTabRef : signInTabRef).current?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      switchMode(false);
+      signInTabRef.current?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      switchMode(true);
+      registerTabRef.current?.focus();
+    }
   }
 
   function fillDemoAccount(demoEmail: string): void {
@@ -115,27 +138,46 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
 
       <main className="auth-center" id="main-content">
         <section className="auth-card" aria-labelledby="auth-heading">
-          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <div
+            className="auth-tabs"
+            role="tablist"
+            aria-label="Authentication mode"
+          >
             <button
+              ref={signInTabRef}
+              id="tab-signin"
               type="button"
               role="tab"
               aria-selected={!registering}
+              aria-controls="auth-tabpanel"
+              tabIndex={!registering ? 0 : -1}
               className={`auth-tab ${!registering ? "is-active" : ""}`}
+              onKeyDown={handleTabKeyDown}
               onClick={() => switchMode(false)}
             >
               Sign in
             </button>
             <button
+              ref={registerTabRef}
+              id="tab-register"
               type="button"
               role="tab"
               aria-selected={registering}
+              aria-controls="auth-tabpanel"
+              tabIndex={registering ? 0 : -1}
               className={`auth-tab ${registering ? "is-active" : ""}`}
+              onKeyDown={handleTabKeyDown}
               onClick={() => switchMode(true)}
             >
               Create account
             </button>
           </div>
 
+          <div
+            id="auth-tabpanel"
+            role="tabpanel"
+            aria-labelledby={registering ? "tab-register" : "tab-signin"}
+          >
           <div className="auth-card-head">
             <h1 id="auth-heading">
               {registering ? "Create your OfferSecure workspace" : "Welcome back"}
@@ -260,6 +302,7 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
           </form>
 
           {message && <Alert message={message} variant="error" />}
+          </div>
 
           {!firebaseEnabled && (import.meta.env.DEV || import.meta.env.VITE_DEMO_MODE === "true") && (
             <details className="auth-demo-helper">

@@ -91,6 +91,7 @@ function rotateRefreshSession(
  */
 export function createAuthRouter(settings: AppSettings, appStore: AppStore): express.Router {
   const router = express.Router();
+  const dummyHashPromise = hashPassword(randomToken(16));
 
   router.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
@@ -135,7 +136,12 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
       const user = appStore.findUserByEmail(email);
       const now = new Date();
       const locked = Boolean(user?.locked_until && user.locked_until > now);
-      const passwordOk = user && !locked ? await verifyPassword(user.password_hash, password) : false;
+
+      // Always execute bcrypt verification (using an in-memory dummy hash when user is
+      // absent or locked) to avoid response-timing differences that could enumerate emails.
+      const passwordOk = user && !locked
+        ? await verifyPassword(user.password_hash, password)
+        : await verifyPassword(await dummyHashPromise, password).then(() => false);
 
       if (!user || locked || !passwordOk) {
         if (user) {
@@ -172,7 +178,9 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
         throw new DomainError(503, "Firebase disabled", "Firebase authentication is not enabled on this server.");
       }
       const { id_token: idToken } = parseWithSchema(firebaseExchangeSchema, req.body ?? {});
-      const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+      const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
+        signal: AbortSignal.timeout(8000),
+      });
       if (!resp.ok) {
         throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
       }
@@ -188,10 +196,10 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
       const emailVerified = claims.email_verified === true || claims.email_verified === "true";
       const expectedIssuer = `https://securetoken.google.com/${settings.firebaseProjectId}`;
       const issuerValid =
-        !claims.iss ||
-        claims.iss === expectedIssuer ||
-        claims.iss === "https://accounts.google.com" ||
-        claims.iss === "accounts.google.com";
+        Boolean(claims.iss) &&
+        (claims.iss === expectedIssuer ||
+          claims.iss === "https://accounts.google.com" ||
+          claims.iss === "accounts.google.com");
       if (
         !claims.sub ||
         !claims.email ||

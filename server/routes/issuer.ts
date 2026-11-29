@@ -6,6 +6,7 @@ import { decryptEnvelope, encryptEnvelope, generateEd25519KeyPair, randomToken, 
 import { DomainError, renderOfferPdf, renderVerificationQrSvg, safeParseJsonObject } from "../domain.js";
 import {
   canonicalOfferPayload,
+  getHrCompany,
   getIssuedOfferForArtifact,
   issuerSignatureValid,
   requestOrigin,
@@ -20,6 +21,23 @@ import {
   uuidSchema,
   verifyDomainSchema,
 } from "../validation.js";
+
+/**
+ * Formats an issuing company record into the redacted HR administration profile DTO.
+ */
+function toCompanyProfileDto(company: Company) {
+  return {
+    id: company.id,
+    name: company.name,
+    domain: company.domain,
+    domain_verified: company.domain_verified,
+    key_revoked: company.key_revoked,
+    key_version: company.key_version ?? 1,
+    dns_txt_host: `_offersecure.${company.domain}`,
+    dns_txt_record: `offersecure-verify=${company.dns_verification_token}`,
+    created_at: company.created_at.toISOString(),
+  };
+}
 
 /**
  * Registers HR issuer company onboarding, DNS TXT verification, Ed25519 key lifecycle,
@@ -43,19 +61,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
       company.dns_verification_token = randomToken(16);
       appStore.saveCompany(company);
     }
-    res.json({
-      company: {
-        id: company.id,
-        name: company.name,
-        domain: company.domain,
-        domain_verified: company.domain_verified,
-        key_revoked: company.key_revoked,
-        key_version: company.key_version ?? 1,
-        dns_txt_host: `_offersecure.${company.domain}`,
-        dns_txt_record: `offersecure-verify=${company.dns_verification_token}`,
-        created_at: company.created_at.toISOString(),
-      },
-    });
+    res.json({ company: toCompanyProfileDto(company) });
   });
 
   router.post("/issuer/company", (req: Request, res: Response) => {
@@ -99,13 +105,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
   router.post("/issuer/company/verify-domain", async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = requireRoles(req, settings, appStore, "HR_ADMIN");
-      if (!user.company_id) {
-        throw new DomainError(409, "Company required", "Onboard a company before verifying its domain.");
-      }
-      const company = appStore.companies.get(user.company_id);
-      if (!company) {
-        throw new DomainError(404, "Not found", "Resource not found.");
-      }
+      const company = getHrCompany(user, appStore);
       if (!company.dns_verification_token) {
         company.dns_verification_token = randomToken(16);
       }
@@ -167,12 +167,13 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
 
   router.post("/issuer/company/rotate-key", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "HR_ADMIN");
-    if (!user.company_id) {
-      throw new DomainError(409, "Company required", "No company is associated with this request.");
-    }
-    const company = appStore.companies.get(user.company_id);
-    if (!company) {
-      throw new DomainError(404, "Not found", "Resource not found.");
+    const company = getHrCompany(user, appStore);
+    if (company.key_revoked) {
+      throw new DomainError(
+        409,
+        "Key permanently revoked",
+        "Cannot rotate or reinstate a permanently revoked company signing key.",
+      );
     }
     const { revoke_previous } = parseWithSchema(rotateKeySchema, req.body ?? {});
     const currentVersion = company.key_version ?? 1;
@@ -209,16 +210,12 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
 
   router.post("/issuer/company/revoke-key", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "HR_ADMIN");
-    if (!user.company_id) {
-      throw new DomainError(409, "Company required", "No company is associated with this request.");
+    const company = getHrCompany(user, appStore);
+    if (!company.key_revoked) {
+      company.key_revoked = true;
+      appStore.saveCompany(company);
+      appStore.appendAudit(user.id, "company.key_revoked", { company_id: company.id });
     }
-    const company = appStore.companies.get(user.company_id);
-    if (!company) {
-      throw new DomainError(404, "Not found", "Resource not found.");
-    }
-    company.key_revoked = true;
-    appStore.saveCompany(company);
-    appStore.appendAudit(user.id, "company.key_revoked", { company_id: company.id });
     res.json({ id: company.id, status: "key_revoked" });
   });
 
@@ -246,17 +243,14 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
 
   router.post("/issuer/offers", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "HR_ADMIN");
-    if (!user.company_id) {
-      throw new DomainError(409, "Company required", "This HR account is not scoped to a company.");
-    }
+    const company = getHrCompany(user, appStore);
     const { candidate_user_id, base_minor, currency, title } = parseWithSchema(
       issueOfferSchema,
       req.body ?? {},
     );
 
-    const company = appStore.companies.get(user.company_id);
     const candidate = appStore.users.get(candidate_user_id);
-    if (!company || !candidate) {
+    if (!candidate) {
       throw new DomainError(404, "Not found", "Candidate or company not found.");
     }
     if (company.key_revoked || !company.domain_verified) {
@@ -307,10 +301,12 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
     if (!offer || offer.company_id !== user.company_id) {
       throw new DomainError(404, "Not found", "Resource not found.");
     }
-    offer.state = "REVOKED";
-    offer.revoked_at = new Date();
-    appStore.saveOffer(offer);
-    appStore.appendAudit(user.id, "offer.revoked", { offer_id: offer.id });
+    if (offer.state !== "REVOKED") {
+      offer.state = "REVOKED";
+      offer.revoked_at = new Date();
+      appStore.saveOffer(offer);
+      appStore.appendAudit(user.id, "offer.revoked", { offer_id: offer.id });
+    }
     res.json({ id: offer.id, status: offer.state });
   });
 

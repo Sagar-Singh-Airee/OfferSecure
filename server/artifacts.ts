@@ -1,5 +1,3 @@
-import crypto from "node:crypto";
-
 function pdfEscape(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
@@ -76,25 +74,168 @@ export function renderOfferPdf(params: {
   return Buffer.concat(chunks);
 }
 
-/**
- * Generates a deterministic 25x25 verification matrix SVG anchored to the offer public ID and URL.
- */
-export function renderVerificationQrSvg(verifyUrl: string, publicId: string): string {
-  const size = 25;
-  const modules: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
-  const reserved: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+// --- ISO/IEC 18004 Byte-Mode QR Encoder (ECC Level M, Versions 1..6) ---
+
+interface QrVersionSpec {
+  version: number;
+  size: number;
+  dataCodewords: number;
+  eccPerBlock: number;
+  blocks: number;
+  alignCenters: number[];
+}
+
+const QR_VERSIONS_M: QrVersionSpec[] = [
+  { version: 1, size: 21, dataCodewords: 16, eccPerBlock: 10, blocks: 1, alignCenters: [] },
+  { version: 2, size: 25, dataCodewords: 28, eccPerBlock: 16, blocks: 1, alignCenters: [6, 18] },
+  { version: 3, size: 29, dataCodewords: 44, eccPerBlock: 26, blocks: 1, alignCenters: [6, 22] },
+  { version: 4, size: 33, dataCodewords: 64, eccPerBlock: 18, blocks: 2, alignCenters: [6, 26] },
+  { version: 5, size: 37, dataCodewords: 86, eccPerBlock: 24, blocks: 2, alignCenters: [6, 30] },
+  { version: 6, size: 41, dataCodewords: 108, eccPerBlock: 16, blocks: 4, alignCenters: [6, 34] },
+];
+
+const GF_EXP = new Uint8Array(512);
+const GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i += 1) {
+    GF_EXP[i] = x;
+    GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i += 1) {
+    GF_EXP[i] = GF_EXP[i - 255];
+  }
+})();
+
+function gfMul(a: number, b: number): number {
+  if (a === 0 || b === 0) return 0;
+  return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+}
+
+function reedSolomonEcc(data: Uint8Array, eccLen: number): Uint8Array {
+  let gen = new Uint8Array([1]);
+  for (let i = 0; i < eccLen; i += 1) {
+    const next = new Uint8Array(gen.length + 1);
+    const root = GF_EXP[i];
+    for (let j = 0; j < gen.length; j += 1) {
+      next[j] ^= gen[j];
+      next[j + 1] ^= gfMul(gen[j], root);
+    }
+    gen = next;
+  }
+
+  const remainder = new Uint8Array(eccLen);
+  for (const byte of data) {
+    const factor = byte ^ remainder[0];
+    remainder.copyWithin(0, 1);
+    remainder[eccLen - 1] = 0;
+    for (let j = 0; j < eccLen; j += 1) {
+      remainder[j] ^= gfMul(gen[j + 1], factor);
+    }
+  }
+  return remainder;
+}
+
+function encodeQrPayload(bytes: Uint8Array, spec: QrVersionSpec): Uint8Array {
+  const bits: number[] = [];
+  const pushBits = (val: number, len: number): void => {
+    for (let i = len - 1; i >= 0; i -= 1) {
+      bits.push((val >>> i) & 1);
+    }
+  };
+
+  // Mode indicator 0100 (Byte), 8-bit character count (Versions 1..9)
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  for (const b of bytes) {
+    pushBits(b, 8);
+  }
+
+  const maxBits = spec.dataCodewords * 8;
+  const termLen = Math.min(4, maxBits - bits.length);
+  pushBits(0, termLen);
+  while (bits.length % 8 !== 0) {
+    bits.push(0);
+  }
+
+  const data = new Uint8Array(spec.dataCodewords);
+  for (let i = 0; i < bits.length / 8; i += 1) {
+    let val = 0;
+    for (let b = 0; b < 8; b += 1) {
+      val = (val << 1) | bits[i * 8 + b];
+    }
+    data[i] = val;
+  }
+  const padBytes = [0xec, 0x11];
+  for (let i = bits.length / 8, p = 0; i < spec.dataCodewords; i += 1, p += 1) {
+    data[i] = padBytes[p % 2];
+  }
+
+  // Split into equal RS blocks (all M versions 1..6 have uniform block sizes)
+  const blockLen = spec.dataCodewords / spec.blocks;
+  const dataBlocks: Uint8Array[] = [];
+  const eccBlocks: Uint8Array[] = [];
+  for (let b = 0; b < spec.blocks; b += 1) {
+    const slice = data.subarray(b * blockLen, (b + 1) * blockLen);
+    dataBlocks.push(slice);
+    eccBlocks.push(reedSolomonEcc(slice, spec.eccPerBlock));
+  }
+
+  const interleaved = new Uint8Array(spec.dataCodewords + spec.blocks * spec.eccPerBlock);
+  let outIdx = 0;
+  for (let i = 0; i < blockLen; i += 1) {
+    for (let b = 0; b < spec.blocks; b += 1) {
+      interleaved[outIdx++] = dataBlocks[b][i];
+    }
+  }
+  for (let i = 0; i < spec.eccPerBlock; i += 1) {
+    for (let b = 0; b < spec.blocks; b += 1) {
+      interleaved[outIdx++] = eccBlocks[b][i];
+    }
+  }
+  return interleaved;
+}
+
+function formatBitsForMask(mask: number): number {
+  // ECC Level M = 00
+  const data = (0b00 << 3) | mask;
+  let rem = data << 10;
+  for (let i = 14; i >= 10; i -= 1) {
+    if ((rem >>> i) & 1) {
+      rem ^= 0x537 << (i - 10);
+    }
+  }
+  return ((data << 10) | rem) ^ 0x5412;
+}
+
+function buildQrMatrix(verifyUrl: string): boolean[][] {
+  const rawBytes = Buffer.from(verifyUrl, "utf8");
+  const spec =
+    QR_VERSIONS_M.find((v) => v.dataCodewords - 2 >= rawBytes.length) ??
+    QR_VERSIONS_M[QR_VERSIONS_M.length - 1];
+  const payloadBytes = rawBytes.subarray(0, spec.dataCodewords - 2);
+  const codewords = encodeQrPayload(payloadBytes, spec);
+
+  const size = spec.size;
+  const isFunc: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+  const base: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+
+  const setFunc = (r: number, c: number, dark: boolean): void => {
+    if (r >= 0 && r < size && c >= 0 && c < size) {
+      isFunc[r][c] = true;
+      base[r][c] = dark;
+    }
+  };
 
   const placeFinder = (row0: number, col0: number): void => {
-    for (let r = -1; r < 8; r += 1) {
-      for (let c = -1; c < 8; c += 1) {
-        const rr = row0 + r;
-        const cc = col0 + c;
-        if (rr >= 0 && rr < size && cc >= 0 && cc < size) {
-          reserved[rr][cc] = true;
-          const onBorder = ((r === 0 || r === 6) && c >= 0 && c <= 6) || ((c === 0 || c === 6) && r >= 0 && r <= 6);
-          const onCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-          modules[rr][cc] = onBorder || onCore;
-        }
+    for (let r = -1; r <= 7; r += 1) {
+      for (let c = -1; c <= 7; c += 1) {
+        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+        const onCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        setFunc(row0 + r, col0 + c, inBox && (onBorder || onCore));
       }
     }
   };
@@ -103,26 +244,175 @@ export function renderVerificationQrSvg(verifyUrl: string, publicId: string): st
   placeFinder(0, size - 7);
   placeFinder(size - 7, 0);
 
+  // Timing patterns
   for (let i = 8; i < size - 8; i += 1) {
-    reserved[6][i] = true;
-    reserved[i][6] = true;
-    modules[6][i] = i % 2 === 0;
-    modules[i][6] = i % 2 === 0;
+    setFunc(6, i, i % 2 === 0);
+    setFunc(i, 6, i % 2 === 0);
   }
 
-  const digest = crypto.createHash("sha256").update(`${publicId}:${verifyUrl}`, "utf8").digest();
-  let bitIdx = 0;
-  for (let r = 0; r < size; r += 1) {
-    for (let c = 0; c < size; c += 1) {
-      if (reserved[r][c]) continue;
-      const byte = digest[Math.floor(bitIdx / 8) % digest.length];
-      modules[r][c] = Boolean((byte >> (bitIdx % 8)) & 1);
-      bitIdx += 1;
+  // Alignment patterns (skipping overlaps with finders)
+  for (const cy of spec.alignCenters) {
+    for (const cx of spec.alignCenters) {
+      if ((cy === 6 && cx === 6) || (cy === 6 && cx > size - 10) || (cy > size - 10 && cx === 6)) {
+        continue;
+      }
+      for (let dr = -2; dr <= 2; dr += 1) {
+        for (let dc = -2; dc <= 2; dc += 1) {
+          const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+          setFunc(cy + dr, cx + dc, dark);
+        }
+      }
     }
   }
 
+  // Reserve format info strips + dark module
+  for (let i = 0; i < 9; i += 1) {
+    if (i !== 6) {
+      isFunc[8][i] = true;
+      isFunc[i][8] = true;
+    }
+  }
+  for (let i = 0; i < 8; i += 1) {
+    isFunc[8][size - 1 - i] = true;
+    isFunc[size - 1 - i][8] = true;
+  }
+  setFunc(size - 8, 8, true);
+
+  // Place data & ECC bits in standard upward/downward 2-column zigzag
+  let bitIdx = 0;
+  const totalBits = codewords.length * 8;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert += 1) {
+      const upward = ((right + 1) & 2) === 0;
+      const r = upward ? size - 1 - vert : vert;
+      for (let j = 0; j < 2; j += 1) {
+        const c = right - j;
+        if (!isFunc[r][c] && bitIdx < totalBits) {
+          const dark = Boolean((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1);
+          base[r][c] = dark;
+          bitIdx += 1;
+        }
+      }
+    }
+  }
+
+  const maskFn = (mask: number, r: number, c: number): boolean => {
+    switch (mask) {
+      case 0:
+        return (r + c) % 2 === 0;
+      case 1:
+        return r % 2 === 0;
+      case 2:
+        return c % 3 === 0;
+      case 3:
+        return (r + c) % 3 === 0;
+      case 4:
+        return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+      case 5:
+        return ((r * c) % 2) + ((r * c) % 3) === 0;
+      case 6:
+        return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+      default:
+        return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    }
+  };
+
+  const applyMaskAndFormat = (mask: number): boolean[][] => {
+    const grid = base.map((row, r) =>
+      row.map((val, c) => (isFunc[r][c] ? val : val !== maskFn(mask, r, c))),
+    );
+    const fmt = formatBitsForMask(mask);
+    for (let i = 0; i < 6; i += 1) {
+      const bit = Boolean((fmt >>> i) & 1);
+      grid[8][i] = bit;
+      grid[size - 1 - i][8] = bit;
+    }
+    const bit6 = Boolean((fmt >>> 6) & 1);
+    const bit7 = Boolean((fmt >>> 7) & 1);
+    const bit8 = Boolean((fmt >>> 8) & 1);
+    grid[8][7] = bit6;
+    grid[size - 7][8] = bit6;
+    grid[8][8] = bit7;
+    grid[8][size - 8] = bit7;
+    grid[7][8] = bit8;
+    grid[8][size - 7] = bit8;
+    for (let i = 9; i < 15; i += 1) {
+      const bit = Boolean((fmt >>> i) & 1);
+      grid[14 - i][8] = bit;
+      grid[8][size - 15 + i] = bit;
+    }
+    return grid;
+  };
+
+  const penaltyScore = (grid: boolean[][]): number => {
+    let score = 0;
+    for (let r = 0; r < size; r += 1) {
+      let runLen = 1;
+      for (let c = 1; c < size; c += 1) {
+        if (grid[r][c] === grid[r][c - 1]) {
+          runLen += 1;
+        } else {
+          if (runLen >= 5) score += 3 + (runLen - 5);
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) score += 3 + (runLen - 5);
+    }
+    for (let c = 0; c < size; c += 1) {
+      let runLen = 1;
+      for (let r = 1; r < size; r += 1) {
+        if (grid[r][c] === grid[r - 1][c]) {
+          runLen += 1;
+        } else {
+          if (runLen >= 5) score += 3 + (runLen - 5);
+          runLen = 1;
+        }
+      }
+      if (runLen >= 5) score += 3 + (runLen - 5);
+    }
+    let darkCount = 0;
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c < size; c += 1) {
+        if (grid[r][c]) darkCount += 1;
+        if (
+          r + 1 < size &&
+          c + 1 < size &&
+          grid[r][c] === grid[r][c + 1] &&
+          grid[r][c] === grid[r + 1][c] &&
+          grid[r][c] === grid[r + 1][c + 1]
+        ) {
+          score += 3;
+        }
+      }
+    }
+    const percent = (darkCount * 100) / (size * size);
+    score += Math.floor(Math.abs(percent - 50) / 5) * 10;
+    return score;
+  };
+
+  let bestGrid = applyMaskAndFormat(0);
+  let bestScore = penaltyScore(bestGrid);
+  for (let m = 1; m < 8; m += 1) {
+    const candidate = applyMaskAndFormat(m);
+    const sc = penaltyScore(candidate);
+    if (sc < bestScore) {
+      bestScore = sc;
+      bestGrid = candidate;
+    }
+  }
+  return bestGrid;
+}
+
+/**
+ * Generates an ISO/IEC 18004 (Byte mode, ECC Level M) scannable QR code SVG
+ * encoding the offer's public verification URL.
+ */
+export function renderVerificationQrSvg(verifyUrl: string, publicId: string): string {
+  const modules = buildQrMatrix(verifyUrl);
+  const size = modules.length;
   const cell = 8;
-  const quiet = 2;
+  const quiet = 4;
   const dim = (size + quiet * 2) * cell;
   const rects: string[] = [];
   for (let r = 0; r < size; r += 1) {
@@ -137,7 +427,7 @@ export function renderVerificationQrSvg(verifyUrl: string, publicId: string): st
 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dim} ${dim}" ` +
-    `width="${dim}" height="${dim}" role="img" aria-label="Verification code for ${escapeXml(publicId)}">` +
+    `width="${dim}" height="${dim}" role="img" aria-label="Verification QR code for ${escapeXml(publicId)}">` +
     `<rect width="${dim}" height="${dim}" fill="#ffffff"/>` +
     `<g fill="#0f172a">${rects.join("")}</g>` +
     `</svg>`

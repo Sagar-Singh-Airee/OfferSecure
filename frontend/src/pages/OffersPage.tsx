@@ -9,6 +9,9 @@ import { formatMinor } from "../utils/format";
 type FilterKind = "ALL" | Trust;
 const PAGE_SIZE = 10;
 
+/**
+ * Private offer vault with client-side search, trust-level filtering, pagination, and quick inspection.
+ */
 export function OffersPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const data = useQuery({
@@ -101,7 +104,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
         </div>
 
         <div className="filter-toolbar">
-          <label className="skip" htmlFor="vault-search">
+          <label className="sr-only" htmlFor="vault-search">
             Filter stored offers
           </label>
           <input
@@ -232,7 +235,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
         ))}
 
         {filtered.length > PAGE_SIZE && (
-          <div className="pagination-bar">
+          <nav className="pagination-bar" aria-label="Offers pagination">
             <span className="muted mono">
               Showing {currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, filtered.length)} of{" "}
               {filtered.length}
@@ -255,7 +258,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
                 Next
               </button>
             </div>
-          </div>
+          </nav>
         )}
       </section>
     </Page>

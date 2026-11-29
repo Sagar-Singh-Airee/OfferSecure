@@ -48,12 +48,30 @@ async function main(): Promise<void> {
     console.log(`OfferSecure listening on http://0.0.0.0:${port}`);
   });
 
-  const shutdown = (): void => {
-    store.flushSync();
-    httpServer.close(() => process.exit(0));
+  let shuttingDown = false;
+  const shutdown = (exitCode = 0): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      store.flushSync();
+    } catch (flushErr) {
+      console.error("Failed to flush store during shutdown:", flushErr);
+    }
+    const forceExitTimer = setTimeout(() => process.exit(exitCode), 5000);
+    forceExitTimer.unref();
+    httpServer.close(() => process.exit(exitCode));
   };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
+
+  process.once("SIGINT", () => shutdown(0));
+  process.once("SIGTERM", () => shutdown(0));
+  process.once("uncaughtException", (err) => {
+    console.error("Uncaught exception in OfferSecure server:", err);
+    shutdown(1);
+  });
+  process.once("unhandledRejection", (reason) => {
+    console.error("Unhandled promise rejection in OfferSecure server:", reason);
+    shutdown(1);
+  });
 }
 
 main().catch((err) => {

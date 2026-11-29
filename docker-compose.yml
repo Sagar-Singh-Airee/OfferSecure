@@ -1,42 +1,26 @@
 services:
-  api:
+  app:
     build:
       context: .
       dockerfile: Dockerfile
-    env_file: .env.docker          # see .env.docker.example — never commit secrets
+    env_file: .env               # Provide JWT_SECRET and MASTER_KEY (>= 32 bytes); never commit secrets
     environment:
-      # Ensure the cookie is scoped to the shared network path and that the
-      # FastAPI backend trusts requests arriving through the nginx proxy.
-      CORS_ORIGINS: "http://localhost:5173,http://web:8080"
-      COOKIE_SECURE: "false"       # TLS is terminated by the reverse proxy; set
-                                   # true when you put a TLS load balancer in front.
+      NODE_ENV: "production"
+      ENV: "production"
+      PORT: "3000"
+      DATA_FILE_PATH: "/data/store.json"
+      CORS_ORIGINS: "http://localhost:3000"
+      COOKIE_SECURE: "false"     # Set true behind TLS termination / HTTPS reverse proxy
     ports:
-      - "8000:8000"                # Expose directly for local curl / testing only.
+      - "3000:3000"
     volumes:
       - offersecure-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')"]
-      interval: 10s
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
       timeout: 5s
-      retries: 5
-      start_period: 15s
-
-  web:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      args:
-        # Leave VITE_API_BASE_URL empty — nginx proxies API calls to the backend
-        # container, so the browser stays same-origin and cookies work correctly.
-        VITE_API_BASE_URL: ""
-    environment:
-      # Tell nginx which upstream to forward API requests to (docker service name).
-      NGINX_API_UPSTREAM: "api:8000"
-    ports:
-      - "5173:8080"
-    depends_on:
-      api:
-        condition: service_healthy
+      retries: 3
+      start_period: 10s
 
 volumes:
   offersecure-data:

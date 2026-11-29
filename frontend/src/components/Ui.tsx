@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode, useEffect, useState } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from "react";
 import type { SignalLevel, Trust } from "../api";
 import { copy } from "../copy";
 
@@ -54,6 +54,9 @@ export class ErrorBoundary extends Component<
   }
 }
 
+/**
+ * Renders accessible placeholder shimmer cards while asynchronous workspace queries load.
+ */
 export function LoadingSkeleton({ count = 3, label = "Loading…" }: { count?: number; label?: string }): JSX.Element {
   return (
     <div className="skeleton-stack" role="status" aria-label={label}>
@@ -64,6 +67,9 @@ export function LoadingSkeleton({ count = 3, label = "Loading…" }: { count?: n
   );
 }
 
+/**
+ * Announces status updates or validation failures using semantic live-region roles (`status` / `alert`).
+ */
 export function Alert({
   message,
   variant = "info",
@@ -81,6 +87,9 @@ export function Alert({
   );
 }
 
+/**
+ * Renders an accessible trust classification badge pairing explicit status icons with text labels.
+ */
 export function TrustBadge({ value }: { value: Trust | null }): JSX.Element {
   if (!value) {
     return (
@@ -118,6 +127,9 @@ export function signalStatusMeta(level: SignalLevel): { cls: string; text: strin
   }
 }
 
+/**
+ * Accessible progressbar visualization for an offer's deterministic risk score (0–100).
+ */
 export function RiskMeter({ score, trust }: { score: number; trust: Trust }): JSX.Element {
   const clamped = Math.max(0, Math.min(100, score));
   const valueText = `${clamped} out of 100 risk score (${trust.toLowerCase()})`;
@@ -139,14 +151,25 @@ export function RiskMeter({ score, trust }: { score: number; trust: Trust }): JS
   );
 }
 
+/**
+ * Copies a token, ID, or URL to the clipboard with transient confirmation and unmount timer cleanup.
+ */
 export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }): JSX.Element {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   async function handleCopy(): Promise<void> {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
     }
@@ -159,6 +182,9 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
   );
 }
 
+/**
+ * Standard authenticated workspace page frame providing skip-link target `#main-content` and document title sync.
+ */
 export function Page({
   title,
   subtitle,

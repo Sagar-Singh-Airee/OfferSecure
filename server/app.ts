@@ -20,6 +20,8 @@ const SENSITIVE_NO_STORE_PREFIXES = [
   "/directory",
 ];
 
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
 /**
  * Resolves whether an incoming Origin header matches the server origin or configured CORS_ORIGINS.
  */
@@ -45,8 +47,12 @@ export function createExpressApp(settings: AppSettings, appStore: AppStore = sto
   app.set("trust proxy", true);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
-    const requestId = req.headers["x-request-id"];
-    res.setHeader("X-Request-ID", typeof requestId === "string" ? requestId : crypto.randomUUID());
+    const incomingId = req.headers["x-request-id"];
+    const safeRequestId =
+      typeof incomingId === "string" && SAFE_REQUEST_ID_RE.test(incomingId)
+        ? incomingId
+        : crypto.randomUUID();
+    res.setHeader("X-Request-ID", safeRequestId);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
@@ -76,7 +82,7 @@ export function createExpressApp(settings: AppSettings, appStore: AppStore = sto
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
+        "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
       );
     }
     next();

@@ -4,17 +4,17 @@ This is engineering documentation, not a compliance certification.
 
 | Area | Implemented control | Current boundary |
 | --- | --- | --- |
-| Passwords | Argon2id via `argon2-cffi`; generic login errors and progressive lockout | MFA remains a production requirement |
-| Authentication | Short-lived HS256 JWT, algorithms pinned to HS256; rotating, revocable HTTP-only refresh sessions | Key rotation and organization SSO are not yet present |
-| Authorization | Role allowlists at service/route dependencies; owner-scoped offer reads | Full endpoint-role matrix is still required |
-| Uploads | Size and magic-byte validation; active/encrypted PDF rejection; encrypted bytes at rest | Page counting, metadata stripping, sandbox parser and ClamAV port are incomplete |
-| Data confidentiality | AES-256-GCM for offer blobs, consent values, and new report narratives/evidence; share token hashes only | Per-user wrapped keys/KMS integration is incomplete |
-| Sharing | Exact allowlist serializer, expiry/revocation, view cap, `no-store` | Recipient OTP is incomplete |
-| Headers | CSP, HSTS, nosniff, referrer and permissions policy | Production TLS termination must enforce HTTPS |
-| Abuse controls | Auth, share, offer, report, moderation, blacklist, and public verification endpoints have bounded rolling limits; dynamic URL IDs cannot create a new bucket | A multi-instance deployment must replace the in-memory limiter with Cloud Armor/shared Memorystore policy |
-| Audit | Hash-chained event log, with IDs/digests instead of compensation/PII | DB trigger protection and retention purge job are incomplete |
-| Moderation review | Report material decrypts only for an independent moderator through an authenticated `no-store` response; each read is audit logged | A production case-management UI needs access logging review and retention policy |
+| Passwords | Async `bcryptjs` (cost 10); generic login errors and exponential brute-force lockout (`auth.locked` audit) | MFA remains a production requirement |
+| Authentication | Short-lived HS256 JWT (15m) in client memory; `HttpOnly` rotating refresh cookies (`/auth`-scoped) with replay detection & origin checks | Organization SAML/OIDC SSO is not yet present |
+| Authorization | Server-side role allowlists (`requireRoles`), owner-scoped `404` offer reads (`getOwnedOffer`), and company-domain-scoped HR appeal checks | Full enterprise custom-role policy engine is out of scope |
+| Uploads | 5 MB cap, magic-byte validation (PDF/PNG/JPEG), active PDF `/JavaScript` and `/Encrypt` rejection, bounded `zlib` inflate (2 MB cap), encrypted bytes at rest | External AV/sandbox scanning remains an infrastructure boundary |
+| Data confidentiality | AES-256-GCM via `OS2` versioned key-ring envelopes (`MASTER_KEYS`) with per-owner AAD; SHA-256 hashes only for refresh/consent tokens | Cloud KMS wrapping is documented as a deployment adapter |
+| Sharing | Strict Zod field allowlist, 30-day max expiry, view cap, instant `410` revocation, `Cache-Control: no-store` | Optional recipient OTP verification is out of scope |
+| Headers & CORS | Strict origin-allowlist CORS (no wildcard on credentialed routes), CSP, HSTS, `nosniff`, `Referrer-Policy`, `Permissions-Policy` | Production TLS termination must enforce HTTPS |
+| Abuse controls | Rolling 60-second rate limiters with periodic memory pruning across auth, verify, and sensitive endpoints (`429` + `Retry-After`) | Multi-instance deployments should back rate limiting with Redis/Cloud Armor |
+| Audit | SHA-256 hash-chained append-only audit log with tamper detection (`GET /audit/verify`), storing digests/IDs instead of raw compensation/PII | External immutable log sink is a deployment concern |
+| Moderation review | Encrypted report narratives/evidence decrypt only for an independent moderator via authenticated `no-store` responses; every read is audit logged | Long-term retention purge policy depends on deployment storage |
 
 ## ASVS/OWASP priorities
 
-Input schemas reject unknown properties; the ORM parameterizes database operations; React must never use raw HTML insertion; browser cookies are Secure/HTTP-only/SameSite strict. Production startup rejects demo secrets, SQLite, insecure cookies, wildcard CORS, and non-HTTPS CORS origins. DNS and URL fetches must remain behind an SSRF-safe resolver adapter.
+All request parameters and JSON bodies are validated with strict Zod schemas; `safeParseJsonObject` strips `__proto__`, `constructor`, and `prototype` keys; React binds untrusted text safely without raw HTML injection; production startup (`ENV=production`) fails closed if default demo `JWT_SECRET` or `MASTER_KEY` values are present.

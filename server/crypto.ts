@@ -60,10 +60,18 @@ export function randomToken(bytesCount = 32): string {
 }
 
 /**
+ * Computes a deterministic lowercase SHA-256 hex digest for UTF-8 strings such as
+ * sender identifiers, domains, and bearer/refresh tokens stored at rest.
+ */
+export function sha256Hex(value: string): string {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/**
  * Computes a deterministic SHA-256 hex digest for storing refresh/consent tokens at rest without raw secrets.
  */
 export function tokenHash(token: string): string {
-  return crypto.createHash("sha256").update(token, "utf8").digest("hex");
+  return sha256Hex(token);
 }
 
 /**

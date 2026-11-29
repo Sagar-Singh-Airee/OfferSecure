@@ -4,12 +4,16 @@ import path from "node:path";
 const DEFAULT_JWT_SECRET = "demo-only-secret-change-me-before-production";
 const DEFAULT_MASTER_KEY = "ZGVtby1vbmx5LTMyLWJ5dGUtbWFzdGVyLWtleS0xMjM=";
 
+/**
+ * Decodes a base64 or base64url string cleanly into raw key bytes.
+ */
 function decodeBase64Url(input: string): Buffer {
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
   const pad = (4 - (normalized.length % 4)) % 4;
   return Buffer.from(normalized + "=".repeat(pad), "base64");
 }
 
+/** Runtime configuration settings resolved once at startup or request-test creation. */
 export interface AppSettings {
   env: string;
   jwtSecret: string;
@@ -74,10 +78,12 @@ export function buildKeyRing(
 }
 
 /**
- * Resolves runtime configuration from environment variables and enforces production secret hygiene.
+ * Resolves runtime configuration from environment variables and enforces strict
+ * production secret hygiene whenever ENV=production or NODE_ENV=production.
  */
 export function getSettings(): AppSettings {
-  const env = (process.env.ENV || "demo").toLowerCase();
+  const fallbackEnv = process.env.NODE_ENV === "production" ? "production" : "demo";
+  const env = (process.env.ENV || fallbackEnv).toLowerCase();
   const isProdStrict = env === "production";
 
   const jwtSecretEnv = process.env.JWT_SECRET || "";

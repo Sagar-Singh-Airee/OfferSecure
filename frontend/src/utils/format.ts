@@ -1,3 +1,6 @@
+/**
+ * Formats an integer amount in minor currency units (for example paise or cents) into localized currency text.
+ */
 export function formatMinor(minor: unknown, currency = "INR"): string {
   if (typeof minor !== "number") return String(minor ?? "—");
   const major = minor / 100;
@@ -8,6 +11,9 @@ export function formatMinor(minor: unknown, currency = "INR"): string {
   }
 }
 
+/**
+ * Evaluates client-side passphrase strength against the 12-character baseline and character diversity.
+ */
 export function passwordStrength(password: string): { label: string; score: number; tone: string } {
   if (!password) return { label: "Minimum 12 characters", score: 0, tone: "muted" };
   let score = 0;
@@ -21,6 +27,9 @@ export function passwordStrength(password: string): { label: string; score: numb
   return { label: "Excellent passphrase", score: 4, tone: "ok" };
 }
 
+/**
+ * Converts backend assessment signal identifiers into human-readable labels for inspection UI.
+ */
 export function signalLabel(name: string): string {
   const labels: Record<string, string> = {
     domain: "Sender domain",
