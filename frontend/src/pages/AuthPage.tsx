@@ -1,4 +1,4 @@
-import { FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { FormEvent, type KeyboardEvent, useId, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { MIN_PASSWORD_LENGTH } from "../../../shared/constants";
 import { authApi, type User } from "../api";
@@ -68,6 +68,7 @@ function PasswordField({
   onChange: (next: string) => void;
 }): JSX.Element {
   const [showPassword, setShowPassword] = useState(false);
+  const strengthId = useId();
   const strength = useMemo(() => passwordStrength(password), [password]);
 
   return (
@@ -77,6 +78,7 @@ function PasswordField({
         <button
           type="button"
           className="auth-visibility-btn"
+          aria-pressed={showPassword}
           onClick={() => setShowPassword(!showPassword)}
           aria-label={showPassword ? "Hide password" : "Show password"}
         >
@@ -87,6 +89,7 @@ function PasswordField({
         id="password"
         type={showPassword ? "text" : "password"}
         autoComplete={registering ? "new-password" : "current-password"}
+        aria-describedby={registering ? strengthId : undefined}
         placeholder={
           registering
             ? `Create a ${MIN_PASSWORD_LENGTH}+ character passphrase`
@@ -98,7 +101,7 @@ function PasswordField({
         onChange={(event) => onChange(event.target.value)}
       />
       {registering && (
-        <div className="password-strength" aria-live="polite">
+        <div id={strengthId} className="password-strength" aria-live="polite">
           <div className="password-strength-bars" aria-hidden="true">
             {[1, 2, 3, 4].map((step) => (
               <span
@@ -234,6 +237,9 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
 
   return (
     <div className="auth-shell">
+      <a className="skip" href="#main-content">
+        {copy.skip}
+      </a>
       <header className="auth-topbar">
         <Link className="brand" to="/">
           <span className="brand-mark" aria-hidden="true">
@@ -246,7 +252,7 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
         </Link>
       </header>
 
-      <main className="auth-center" id="main-content">
+      <main className="auth-center" id="main-content" tabIndex={-1}>
         <section className="auth-card" aria-labelledby="auth-heading">
           <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
             <button

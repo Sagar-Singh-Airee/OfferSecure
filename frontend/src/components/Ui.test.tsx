@@ -92,25 +92,53 @@ describe("Ui components", () => {
     expect(onPageChange).toHaveBeenCalledWith(2);
   });
 
-  it("renders ConfirmModal and supports confirm, cancel, and Escape key dismissal", async () => {
+  it("renders ConfirmModal and supports confirm, cancel, Escape dismissal, Tab focus trapping, and focus restoration", async () => {
     const user = userEvent.setup();
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    render(
-      <ConfirmModal
-        open={true}
-        title="Revoke signing key?"
-        description="This permanently disables signing for new offers."
-        confirmLabel="Yes, revoke"
-        onConfirm={onConfirm}
-        onCancel={onCancel}
-      />,
-    );
+
+    function ModalHarness({ open }: { open: boolean }): JSX.Element {
+      return (
+        <div>
+          <button type="button">Opener trigger</button>
+          <ConfirmModal
+            open={open}
+            title="Revoke signing key?"
+            description="This permanently disables signing for new offers."
+            confirmLabel="Yes, revoke"
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+          />
+        </div>
+      );
+    }
+
+    const { rerender } = render(<ModalHarness open={false} />);
+    const opener = screen.getByRole("button", { name: "Opener trigger" });
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    rerender(<ModalHarness open={true} />);
     expect(screen.getByRole("dialog")).toBeTruthy();
+
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    const confirmBtn = screen.getByRole("button", { name: "Yes, revoke" });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    await user.tab();
+    expect(document.activeElement).toBe(confirmBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmBtn);
+
     await user.keyboard("{Escape}");
     expect(onCancel).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "Yes, revoke" }));
+    await user.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    rerender(<ModalHarness open={false} />);
+    expect(document.activeElement).toBe(opener);
   });
 });

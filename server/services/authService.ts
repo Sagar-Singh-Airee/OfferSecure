@@ -81,25 +81,27 @@ function recordFailedLoginAttempt(user: User, now: Date, appStore: AppStore): vo
 async function verifyFirebaseIdToken(
   idToken: string,
   projectId: string,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<{ sub: string; email: string }> {
-  const resp = await fetch(
-    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
-    { signal: AbortSignal.timeout(FIREBASE_VERIFY_TIMEOUT_MS) },
-  );
+  const resp = await fetchImpl("https://oauth2.googleapis.com/tokeninfo", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ id_token: idToken }).toString(),
+    signal: AbortSignal.timeout(FIREBASE_VERIFY_TIMEOUT_MS),
+  });
   if (!resp.ok) {
     throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
   }
 
   const claims = (await resp.json()) as FirebaseTokenClaims;
-  const expSeconds = claims.exp !== undefined ? Number(claims.exp) : null;
+  const expSeconds = claims.exp !== undefined ? Number(claims.exp) : NaN;
   const emailVerified = claims.email_verified === true || claims.email_verified === "true";
   const expectedIssuer = `https://securetoken.google.com/${projectId}`;
   const issuerValid =
     claims.iss === expectedIssuer ||
     claims.iss === "https://accounts.google.com" ||
     claims.iss === "accounts.google.com";
-  const expired =
-    expSeconds !== null && Number.isFinite(expSeconds) && expSeconds * 1000 <= Date.now();
+  const expired = !Number.isFinite(expSeconds) || expSeconds * 1000 <= Date.now();
 
   if (!claims.sub || !claims.email || !emailVerified || !issuerValid || claims.aud !== projectId || expired) {
     throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
@@ -215,11 +217,12 @@ export async function exchangeFirebaseToken(
   idToken: string,
   settings: AppSettings,
   appStore: AppStore,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<SessionOutcome> {
   if (!settings.firebaseAuthEnabled || !settings.firebaseProjectId) {
     throw new DomainError(503, "Firebase disabled", "Firebase authentication is not enabled on this server.");
   }
-  const { sub, email } = await verifyFirebaseIdToken(idToken, settings.firebaseProjectId);
+  const { sub, email } = await verifyFirebaseIdToken(idToken, settings.firebaseProjectId, fetchImpl);
   const user = await findOrCreateFirebaseUser(sub, email, appStore);
   appStore.appendAudit(user.id, "auth.firebase_login", { user_id_hash: user.id });
   const { accessToken, refreshToken } = createSession(user, settings, appStore);

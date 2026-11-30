@@ -323,8 +323,34 @@ export function PaginationBar({
   );
 }
 
+function collectFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    ),
+  );
+}
+
+function handleModalTabTrap(event: KeyboardEvent, container: HTMLElement | null): void {
+  const focusables = collectFocusableElements(container);
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || !container?.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || !container?.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 /**
- * Accessible confirmation modal dialog with Escape-key dismissal and initial focus management.
+ * Accessible confirmation modal dialog with Escape dismissal, Tab focus trapping, and focus restoration.
  */
 export function ConfirmModal({
   open,
@@ -347,18 +373,30 @@ export function ConfirmModal({
 }): JSX.Element | null {
   const titleId = useId();
   const descId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelBtnRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !busy) {
         onCancel();
+      } else if (event.key === "Tab") {
+        handleModalTabTrap(event, dialogRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+      previousFocusRef.current = null;
+    };
   }, [open, busy, onCancel]);
 
   if (!open) {
@@ -376,6 +414,7 @@ export function ConfirmModal({
         onClick={onCancel}
       />
       <div
+        ref={dialogRef}
         className="modal-dialog"
         role="dialog"
         aria-modal="true"

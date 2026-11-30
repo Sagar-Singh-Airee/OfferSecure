@@ -16,21 +16,76 @@ const PDF_MAGIC = Buffer.from("%PDF-");
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
 
+const FORBIDDEN_PDF_NAMES = new Set([
+  "JavaScript",
+  "JS",
+  "Launch",
+  "OpenAction",
+  "AA",
+  "SubmitForm",
+  "ImportData",
+  "Encrypt",
+]);
+
+function normalizePdfNameToken(rawName: string): string {
+  return rawName.replace(/#([0-9a-fA-F]{2})/g, (_m, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+}
+
+function hasForbiddenPdfName(sourceText: string): boolean {
+  const nameRe = /\/([A-Za-z0-9#._+-]{2,64})(?![A-Za-z0-9#._+-])/g;
+  let match: RegExpExecArray | null;
+  while ((match = nameRe.exec(sourceText)) !== null) {
+    if (FORBIDDEN_PDF_NAMES.has(normalizePdfNameToken(match[1]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function containsForbiddenPdfFeatures(content: Buffer): boolean {
+  if (hasForbiddenPdfName(content.toString("latin1"))) {
+    return true;
+  }
+  const streamKeyword = Buffer.from("stream");
+  const endStreamKeyword = Buffer.from("endstream");
+  let cursor = 0;
+  while (cursor < content.length) {
+    const sIdx = content.indexOf(streamKeyword, cursor);
+    if (sIdx === -1) break;
+    const slice = resolvePdfStreamSlice(content, sIdx, streamKeyword.length, endStreamKeyword);
+    if (!slice) {
+      if (content.indexOf(endStreamKeyword, sIdx + streamKeyword.length) === -1) break;
+      cursor = sIdx + streamKeyword.length;
+      continue;
+    }
+    const dictWindow = content.subarray(Math.max(0, sIdx - 256), sIdx).toString("latin1");
+    if (dictWindow.includes("/FlateDecode")) {
+      const decoded = decodePdfStreamText(
+        content.subarray(slice.dataStart, slice.dataEnd),
+        dictWindow,
+        MAX_PDF_INFLATE_BYTES,
+      );
+      if (decoded.usedFlate && hasForbiddenPdfName(decoded.text)) {
+        return true;
+      }
+    }
+    cursor = slice.nextCursor;
+  }
+  return false;
+}
+
 /**
  * Validates uploaded document size, magic-byte signature (PDF/PNG/JPEG),
- * and rejects active PDF JavaScript or password-encrypted containers.
+ * and rejects active PDF actions (including #XX-escaped names and compressed object streams) or encrypted containers.
  */
 export function validateUpload(content: Buffer, maxBytes: number): { content: Buffer; mediaType: string } {
   if (!content || content.length === 0 || content.length > maxBytes) {
     throw new DomainError(413, "Invalid upload", "File must be between 1 byte and 5 MB.");
   }
   if (content.subarray(0, PDF_MAGIC.length).equals(PDF_MAGIC)) {
-    if (
-      content.includes(Buffer.from("/JavaScript")) ||
-      content.includes(Buffer.from("/JS")) ||
-      content.includes(Buffer.from("/Launch")) ||
-      content.includes(Buffer.from("/Encrypt"))
-    ) {
+    if (containsForbiddenPdfFeatures(content)) {
       throw new DomainError(422, "Invalid upload", "Active or encrypted PDFs are not accepted.");
     }
     return { content, mediaType: "application/pdf" };

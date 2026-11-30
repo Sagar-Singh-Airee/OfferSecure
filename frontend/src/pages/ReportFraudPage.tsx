@@ -142,13 +142,14 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
             <label htmlFor="evidence">Supporting evidence or reference</label>
             <textarea
               id="evidence"
+              aria-describedby="evidence-safety-note"
               required
               minLength={4}
               placeholder="Paste message headers, transaction references, or offer identifiers."
               value={evidence}
               onChange={(event) => setEvidence(event.target.value)}
             />
-            <p className="muted">
+            <p id="evidence-safety-note" className="muted">
               Never include passwords, PINs, or sensitive government ID numbers.
             </p>
             <button disabled={busy} type="submit">

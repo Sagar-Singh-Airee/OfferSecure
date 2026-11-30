@@ -130,7 +130,7 @@ export function redeemShareToken(token: string, settings: AppSettings, appStore:
       disclosed[name] = "Hidden by candidate";
     } else if (mode === "RANGE" && typeof val === "number") {
       const span = Math.max(1_000, Math.floor(val / 10));
-      disclosed[name] = { minimum_minor: val - span, maximum_minor: val + span };
+      disclosed[name] = { minimum_minor: Math.max(0, val - span), maximum_minor: val + span };
     } else {
       disclosed[name] = val;
     }

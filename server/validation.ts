@@ -74,7 +74,11 @@ export const createShareSchema = z.object({
       }),
     )
     .min(1, "At least one share field is required.")
-    .max(SHARE_FIELD_NAMES.length, `At most ${SHARE_FIELD_NAMES.length} share fields are allowed.`),
+    .max(SHARE_FIELD_NAMES.length, `At most ${SHARE_FIELD_NAMES.length} share fields are allowed.`)
+    .refine(
+      (fields) => new Set(fields.map((field) => field.name)).size === fields.length,
+      "Duplicate share field names are not allowed.",
+    ),
   expires_at: z.string().min(1, "A valid expiry timestamp is required."),
   view_cap: z.coerce
     .number()

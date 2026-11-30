@@ -2,6 +2,7 @@ import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { sharesApi } from "../api";
 import { Alert, KeyValueList, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
+import { copy } from "../copy";
 import { formatMinor, toErrorMessage } from "../utils/format";
 
 /**
@@ -31,7 +32,10 @@ export function PublicSharePage(): JSX.Element {
   }
 
   return (
-    <main className="public-page" id="main-content">
+    <main className="public-page" id="main-content" tabIndex={-1}>
+      <a className="skip" href="#main-content">
+        {copy.skip}
+      </a>
       <p className="eyebrow">OfferSecure · Pay Passport</p>
       <h1>Consented compensation record</h1>
       {result.isPending && <LoadingSkeleton count={3} label="Decrypting permitted fields…" />}

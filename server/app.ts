@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import cookieParser from "cookie-parser";
 import express, { type NextFunction, type Request, type Response } from "express";
 import type { AppSettings } from "./config.js";
-import { requestOrigin } from "./http.js";
+import { isAllowedCorsOrigin } from "./http.js";
 import { createApiRouter } from "./routes.js";
 import { store, type AppStore } from "./store.js";
 
@@ -21,21 +21,6 @@ const SENSITIVE_NO_STORE_PREFIXES = [
 ];
 
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
-
-/**
- * Resolves whether an incoming Origin header matches the server origin or configured CORS_ORIGINS.
- */
-function isAllowedCorsOrigin(origin: string, req: Request, settings: AppSettings): boolean {
-  const normalized = origin.trim().replace(/\/$/, "").toLowerCase();
-  const host = (req.headers.host || "").toLowerCase();
-  const allowed = new Set<string>(settings.corsOrigins.map((item) => item.toLowerCase()));
-  if (host) {
-    allowed.add(`http://${host}`);
-    allowed.add(`https://${host}`);
-  }
-  allowed.add(requestOrigin(req).toLowerCase());
-  return allowed.has(normalized);
-}
 
 /**
  * Builds the configured OfferSecure Express application with defensive headers,

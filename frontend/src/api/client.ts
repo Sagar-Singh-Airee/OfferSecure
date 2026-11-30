@@ -179,7 +179,7 @@ export async function downloadProtectedFile(
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(objectUrl);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 const SESSION_HINT_KEY = "offersecure_session_hint";

@@ -66,6 +66,9 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     const { container } = renderWithQuery(<AuthPage onReady={vi.fn()} />);
 
     await assertNoAxeViolations(container);
+    const skipLink = container.querySelector('a.skip[href="#main-content"]');
+    expect(skipLink).toBeTruthy();
+    expect(container.querySelector('main#main-content[tabindex="-1"]')).toBeTruthy();
 
     // Keyboard ArrowRight switches tab cleanly from Sign in -> Create account
     const signInTab = screen.getByRole("tab", { name: "Sign in" });
@@ -80,6 +83,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     await user.click(screen.getByRole("tab", { name: "Create account" }));
 
     const pwInput = screen.getByLabelText("Password") as HTMLInputElement;
+    expect(pwInput.getAttribute("aria-describedby")).toBeTruthy();
     await user.type(pwInput, "Short1");
     expect(screen.getByText(/needs at least 12 characters/i)).toBeTruthy();
 
@@ -87,9 +91,12 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     await user.type(pwInput, "StrongPassphrase2026!");
     expect(screen.getByText(/excellent passphrase/i)).toBeTruthy();
 
-    // Toggle password visibility
-    await user.click(screen.getByRole("button", { name: "Show password" }));
+    // Toggle password visibility with aria-pressed state tracking
+    const revealBtn = screen.getByRole("button", { name: "Show password" });
+    expect(revealBtn.getAttribute("aria-pressed")).toBe("false");
+    await user.click(revealBtn);
     expect(pwInput.type).toBe("text");
+    expect(screen.getByRole("button", { name: "Hide password" }).getAttribute("aria-pressed")).toBe("true");
 
     // Expand demo helper and fill Alice credentials
     await user.click(screen.getByText("Explore pre-seeded demo roles"));
@@ -493,6 +500,8 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     );
     await waitFor(() => expect(screen.getByText("Hidden by candidate")).toBeTruthy());
     expect(document.title).toContain("Pay Passport Record");
+    expect(shareView.container.querySelector('a.skip[href="#main-content"]')).toBeTruthy();
+    expect(shareView.container.querySelector('main#main-content[tabindex="-1"]')).toBeTruthy();
     await assertNoAxeViolations(shareView.container);
     shareView.unmount();
 

@@ -125,21 +125,69 @@ export function requireRoles(req: Request, settings: AppSettings, appStore: AppS
   return user;
 }
 
+const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+
+function extractSafeHost(rawHost: string | undefined): string {
+  const first = typeof rawHost === "string" ? rawHost.split(",")[0]?.trim() ?? "" : "";
+  return SAFE_HOST_RE.test(first) ? first : "";
+}
+
+function shouldTrustForwardedHost(
+  forwardedHost: string,
+  headerHost: string,
+  proto: string,
+  settings?: Pick<AppSettings, "env" | "corsOrigins">,
+): boolean {
+  if (!forwardedHost) return false;
+  if (!settings) return true;
+  if (settings.env !== "production" && settings.corsOrigins.length === 0) return true;
+  if (forwardedHost.toLowerCase() === headerHost.toLowerCase()) return true;
+  const candidate = `${proto}://${forwardedHost.toLowerCase()}`;
+  return settings.corsOrigins.some((origin) => origin.toLowerCase() === candidate);
+}
+
 /**
- * Computes the effective request origin from sanitized forwarded protocol and host headers.
+ * Computes the effective request origin from sanitized protocol and host headers,
+ * ignoring untrusted X-Forwarded-Host values when strict CORS_ORIGINS or production mode applies.
  */
-export function requestOrigin(req: Request): string {
+export function requestOrigin(req: Request, settings?: Pick<AppSettings, "env" | "corsOrigins">): string {
   const forwardedProto = typeof req.headers["x-forwarded-proto"] === "string"
     ? req.headers["x-forwarded-proto"].split(",")[0]?.trim().toLowerCase()
     : "";
   const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "http";
-  const forwardedHost = typeof req.headers["x-forwarded-host"] === "string"
-    ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
-    : "";
-  const headerHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
-  const rawHost = forwardedHost || headerHost;
-  const host = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : "localhost:3000";
+  const headerHost = extractSafeHost(typeof req.headers.host === "string" ? req.headers.host : undefined);
+  const forwardedHost = extractSafeHost(
+    typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : undefined,
+  );
+  const host =
+    (shouldTrustForwardedHost(forwardedHost, headerHost, proto, settings) ? forwardedHost : "") ||
+    headerHost ||
+    "localhost:3000";
   return `${proto}://${host}`;
+}
+
+/**
+ * Resolves whether an incoming Origin matches the server host, configured CORS_ORIGINS,
+ * or trusted proxy origin (in non-production previews without an explicit allowlist).
+ */
+export function isAllowedCorsOrigin(origin: string, req: Request, settings: AppSettings): boolean {
+  let candidateOrigin: string;
+  try {
+    candidateOrigin = new URL(origin.trim()).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  const host = extractSafeHost(typeof req.headers.host === "string" ? req.headers.host : undefined).toLowerCase();
+  const allowed = new Set<string>(settings.corsOrigins.map((item) => item.toLowerCase()));
+  if (host) {
+    allowed.add(`http://${host}`);
+    allowed.add(`https://${host}`);
+  }
+  if (settings.env !== "production" && settings.corsOrigins.length === 0) {
+    allowed.add(requestOrigin(req, settings).toLowerCase());
+  }
+  return allowed.has(candidateOrigin);
 }
 
 /**
@@ -158,22 +206,7 @@ export function assertSameOrigin(req: Request, settings: AppSettings): void {
     return;
   }
 
-  let candidateOrigin: string;
-  try {
-    candidateOrigin = new URL(rawCandidate).origin.toLowerCase();
-  } catch {
-    throw new DomainError(403, "Origin rejected", "Malformed request origin.");
-  }
-
-  const host = (req.headers.host || "").toLowerCase();
-  const allowed = new Set<string>(settings.corsOrigins.map((o) => o.toLowerCase()));
-  if (host) {
-    allowed.add(`http://${host}`);
-    allowed.add(`https://${host}`);
-  }
-  allowed.add(requestOrigin(req).toLowerCase());
-
-  if (!allowed.has(candidateOrigin)) {
+  if (!isAllowedCorsOrigin(rawCandidate, req, settings)) {
     throw new DomainError(403, "Origin rejected", "Cross-origin cookie request denied.");
   }
 }

@@ -8,6 +8,7 @@ import {
   StatusBadge,
   useDocumentTitle,
 } from "../components/Ui";
+import { copy } from "../copy";
 import { toErrorMessage } from "../utils/format";
 
 /**
@@ -32,7 +33,10 @@ export function PublicVerifyPage(): JSX.Element {
   const badgeTone = resolveVerifyBadgeTone(result.data?.status);
 
   return (
-    <main className="public-page" id="main-content">
+    <main className="public-page" id="main-content" tabIndex={-1}>
+      <a className="skip" href="#main-content">
+        {copy.skip}
+      </a>
       <p className="eyebrow">OfferSecure · Cryptographic Verification</p>
       <h1>Issuer attestation status</h1>
       {result.isPending && <LoadingSkeleton count={3} label="Verifying Ed25519 signature…" />}

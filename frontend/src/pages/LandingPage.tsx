@@ -49,7 +49,7 @@ export function LandingPage(): JSX.Element {
         </div>
       </header>
 
-      <main id="main-content">
+      <main id="main-content" tabIndex={-1}>
         <section className="landing-hero">
           <div className="landing-hero-copy">
             <p className="eyebrow">Recruitment Offer Security &amp; Consent</p>

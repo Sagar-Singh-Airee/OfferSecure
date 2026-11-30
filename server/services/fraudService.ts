@@ -255,19 +255,21 @@ export function transitionModerationReport(
   }
   assertModerator(moderator, report);
 
-  if (input.target === "NOTICE_SENT" && !report.evidence_verified && !input.evidence_verified) {
+  const nextEvidenceVerified = input.evidence_verified
+    ? Boolean(report.evidence_hash)
+    : report.evidence_verified;
+  if (input.target === "NOTICE_SENT" && !nextEvidenceVerified) {
     throw new DomainError(409, "Evidence review required", "Verify the evidence hash before sending notice.");
   }
-  if (input.evidence_verified) {
-    report.evidence_verified = Boolean(report.evidence_hash);
-  }
-  report.status = transitionBlacklist(report.status, input.target, {
-    evidence_verified: report.evidence_verified,
+  const nextStatus = transitionBlacklist(report.status, input.target, {
+    evidence_verified: nextEvidenceVerified,
     corroborated: hasCorroboration(report, appStore),
     moderator_is_independent: true,
     notice_window_elapsed: noticeElapsed(report, settings),
     rationale: input.rationale,
   });
+  report.evidence_verified = nextEvidenceVerified;
+  report.status = nextStatus;
   report.moderator_id = moderator.id;
   report.moderator_rationale = input.rationale;
   if (input.target === "NOTICE_SENT") {

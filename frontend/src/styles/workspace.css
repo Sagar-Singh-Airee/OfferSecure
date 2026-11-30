@@ -318,6 +318,7 @@ a.secondary:hover {
 }
 
 .dropzone:hover,
+.dropzone:focus-within,
 .dropzone--active {
   border-color: var(--brand);
   background: var(--brand-soft);

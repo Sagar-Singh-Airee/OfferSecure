@@ -84,16 +84,22 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
   router.get("/issuer/offers/:offerId/pdf", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
-    const { pdfBytes, filename } = buildOfferPdfArtifact(user, offerId, requestOrigin(req), appStore);
+    const { pdfBytes, filename } = buildOfferPdfArtifact(
+      user,
+      offerId,
+      requestOrigin(req, settings),
+      appStore,
+    );
+    const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_");
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
     res.send(pdfBytes);
   });
 
   router.get("/issuer/offers/:offerId/qr", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
-    const svg = buildOfferQrArtifact(user, offerId, requestOrigin(req), appStore);
+    const svg = buildOfferQrArtifact(user, offerId, requestOrigin(req, settings), appStore);
     res.setHeader("Content-Type", "image/svg+xml");
     res.send(svg);
   });

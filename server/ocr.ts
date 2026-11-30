@@ -8,6 +8,25 @@ export interface OcrResult {
   provider: string;
 }
 
+function parseSafeOcrEndpoint(rawUrl: string, env?: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const isLoopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(parsed.hostname.toLowerCase());
+    if (env === "production" && parsed.protocol === "http:" && !isLoopback) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Invokes an external cloud OCR endpoint only when native PDF/image extraction yields fewer than
  * 20 readable characters, keeping image/scan fallback deterministic and time-bounded (8s).
@@ -16,7 +35,7 @@ export async function runOptionalOcr(
   content: Buffer,
   mediaType: string,
   readableLength: number,
-  settings: Pick<AppSettings, "googleCloudOcrEndpoint">,
+  settings: Pick<AppSettings, "googleCloudOcrEndpoint"> & Partial<Pick<AppSettings, "env">>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OcrResult> {
   if (mediaType === "text/plain" || readableLength >= 20) {
@@ -35,8 +54,17 @@ export async function runOptionalOcr(
     };
   }
 
+  const endpointUrl = parseSafeOcrEndpoint(settings.googleCloudOcrEndpoint, settings.env);
+  if (!endpointUrl) {
+    return {
+      text: "",
+      status: "FAILED",
+      provider: "cloud-ocr",
+    };
+  }
+
   try {
-    const response = await fetchImpl(settings.googleCloudOcrEndpoint, {
+    const response = await fetchImpl(endpointUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({

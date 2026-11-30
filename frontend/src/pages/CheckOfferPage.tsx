@@ -168,7 +168,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
           {failure && <Alert message={failure} variant="error" />}
         </section>
 
-        <section className="panel" aria-live="polite">
+        <section className="panel">
           <h2>Risk breakdown</h2>
           {assessment ? (
             <>
@@ -229,7 +229,9 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
                   Create Pay Passport
                 </Link>
               </div>
-              {aiText && <pre className="ai-copy">{aiText}</pre>}
+              <div aria-live="polite">
+                {aiText && <pre className="ai-copy">{aiText}</pre>}
+              </div>
             </>
           ) : (
             <EmptyState illustration={<EmptyVaultIllustration />} message={copy.status} />
