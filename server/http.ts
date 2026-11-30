@@ -9,6 +9,8 @@ import type { AppStore, User } from "./store.js";
  * In-memory 60-second sliding-window rate limiter with periodic stale-bucket pruning
  * to keep memory bounded under high-cardinality client traffic.
  */
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
+
 export class RollingWindowRateLimiter {
   private hits = new Map<string, number[]>();
   private callCount = 0;
@@ -16,10 +18,17 @@ export class RollingWindowRateLimiter {
   allow(key: string, limit: number): boolean {
     const now = Date.now();
     const cutoff = now - MS_PER_MINUTE;
-    const timestamps = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
+    const existing = this.hits.get(key);
+    const timestamps = (existing ?? []).filter((t) => t > cutoff);
     this.callCount += 1;
-    if (this.callCount % 500 === 0) {
+    if (this.callCount % 500 === 0 || (!existing && this.hits.size >= MAX_RATE_LIMIT_BUCKETS)) {
       this.prune(cutoff);
+      if (!existing && this.hits.size >= MAX_RATE_LIMIT_BUCKETS) {
+        const oldestKey = this.hits.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.hits.delete(oldestKey);
+        }
+      }
     }
     if (timestamps.length >= limit) {
       this.hits.set(key, timestamps);

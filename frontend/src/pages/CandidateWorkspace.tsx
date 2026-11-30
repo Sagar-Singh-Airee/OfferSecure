@@ -1,31 +1,22 @@
-import { FormEvent, useState } from "react";
 import { fraudApi, type CandidateBlacklistResponse, type User } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, CopyButton, KeyValueList, Page } from "../components/Ui";
-import { useAsyncAction } from "../hooks/useAsyncAction";
+import { useSenderLookup } from "../hooks/useWorkspaceQueries";
 
 /**
  * Candidate identity card (for receiving signed HR offers) and confirmed-blacklist sender screening tool.
  */
 export function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX.Element {
-  const [identifier, setIdentifier] = useState("");
-  const [result, setResult] = useState<CandidateBlacklistResponse | null>(null);
-  const { busyKey, failure, run } = useAsyncAction();
-  const busy = busyKey === "lookup";
-
-  async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    await run(
-      "lookup",
-      ({ signal }) => fraudApi.lookupCandidateBlacklist(token, identifier, signal),
-      {
-        fallback: "Lookup failed.",
-        onSuccess: (res) => {
-          setResult(res);
-        },
-      },
-    );
-  }
+  const {
+    identifier,
+    setIdentifier,
+    data: result,
+    busy,
+    failure,
+    submitLookup: lookup,
+  } = useSenderLookup<CandidateBlacklistResponse>("Lookup failed.", (id, signal) =>
+    fraudApi.lookupCandidateBlacklist(token, id, signal),
+  );
 
   return (
     <Page

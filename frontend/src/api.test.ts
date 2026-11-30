@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, offersApi, registerSessionLifecycle, sharesApi } from "./api";
+import {
+  api,
+  downloadProtectedFile,
+  getSessionHint,
+  offersApi,
+  registerSessionLifecycle,
+  setSessionHint,
+  sharesApi,
+} from "./api";
 
 describe("api helper", () => {
   afterEach(() => {
@@ -136,5 +144,59 @@ describe("api helper", () => {
     await expect(api("/me", "stale-tok")).rejects.toMatchObject({ status: 401 });
     expect(onRefreshed).not.toHaveBeenCalled();
     expect(onExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("downloads protected binary artifacts with sanitized filenames after 401 silent refresh and manages session hints", async () => {
+    const onRefreshed = vi.fn();
+    registerSessionLifecycle({ onRefreshed, onExpired: vi.fn() });
+
+    const createdLinks: Array<{ href: string; download: string; rel: string; click: () => void; remove: () => void }> = [];
+    vi.stubGlobal("document", {
+      createElement: () => {
+        const el = { href: "", download: "", rel: "", click: vi.fn(), remove: vi.fn() };
+        createdLinks.push(el);
+        return el;
+      },
+      body: { appendChild: vi.fn() },
+    });
+    vi.stubGlobal("window", {
+      setTimeout: vi.fn(),
+      localStorage: (() => {
+        const mem = new Map<string, string>();
+        return {
+          getItem: (k: string) => mem.get(k) ?? null,
+          setItem: (k: string, v: string) => mem.set(k, v),
+          removeItem: (k: string) => mem.delete(k),
+        };
+      })(),
+    });
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:mock-artifact"),
+      revokeObjectURL: vi.fn(),
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/auth/refresh")) {
+        return new Response(JSON.stringify({ access_token: "fresh-dl-tok" }), { status: 200 });
+      }
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (auth === "Bearer stale-tok") {
+        return new Response(JSON.stringify({ detail: "Expired" }), { status: 401 });
+      }
+      return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await downloadProtectedFile("/issuer/offers/o1/pdf", "stale-tok", "../evil/offer?.pdf");
+    expect(onRefreshed).toHaveBeenCalledWith("fresh-dl-tok");
+    expect(createdLinks[0]?.download).toBe(".._evil_offer_.pdf");
+    expect(createdLinks[0]?.rel).toBe("noopener");
+    expect(createdLinks[0]?.click).toHaveBeenCalledTimes(1);
+
+    setSessionHint(true);
+    expect(getSessionHint()).toBe(true);
+    setSessionHint(false);
+    expect(getSessionHint()).toBe(false);
   });
 });

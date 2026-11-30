@@ -165,23 +165,23 @@ function OfferSignalsPanel({
             />
           )}
           {signals.data && (
-            <div className="signal-list">
+            <ul className="signal-list">
               {signals.data.signals.map((sig, idx) => {
                 const badge = signalStatusMeta(sig.level);
                 return (
-                  <div
+                  <li
                     className={`signal-item signal-item--${sig.level.toLowerCase()}`}
                     key={`${sig.name}-${idx}`}
                   >
-                    <div className="signal-item-head">
+                    <div>
                       <strong>{sig.name.replaceAll("_", " ")}</strong>
-                      <span className={badge.cls}>{badge.text}</span>
+                      <div className="signal-evidence">{sig.evidence}</div>
                     </div>
-                    <p>{sig.evidence}</p>
-                  </div>
+                    <span className={badge.cls}>{badge.text}</span>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           )}
         </>
       ) : (
@@ -191,13 +191,15 @@ function OfferSignalsPanel({
         </p>
       )}
 
-      {aiText && (
-        <div className="ai-box">
-          <h3>AI Plain-Language Summary</h3>
-          <p>{aiText.summary}</p>
-          <small className="muted">{aiText.disclaimer}</small>
-        </div>
-      )}
+      <div aria-live="polite">
+        {aiText && (
+          <div className="ai-box">
+            <h3>AI Plain-Language Summary</h3>
+            <p>{aiText.summary}</p>
+            <small className="muted">{aiText.disclaimer}</small>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

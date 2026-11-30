@@ -115,7 +115,9 @@ export function AccountSettings({
               {sessions.data.items.map((item) => (
                 <div className="list-row" key={item.id}>
                   <div>
-                    <strong className="mono">{item.id.slice(0, 12)}…</strong>
+                    <strong id={`session-label-${item.id}`} className="mono">
+                      {item.id.slice(0, 12)}…
+                    </strong>
                     <div className="muted">
                       Created {new Date(item.created_at).toLocaleString()} · Expires{" "}
                       {new Date(item.expires_at).toLocaleDateString()}
@@ -130,6 +132,7 @@ export function AccountSettings({
                       <button
                         className="secondary"
                         type="button"
+                        aria-describedby={`session-label-${item.id}`}
                         disabled={busyKey === item.id}
                         onClick={() => void revokeSession(item.id)}
                       >

@@ -132,7 +132,8 @@
   padding: 0 1.5rem 2rem;
 }
 
-.landing-strip-grid {
+.landing-strip-grid,
+.landing-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--card);
@@ -148,7 +149,8 @@
   border-right: 1px solid var(--line);
 }
 
-.strip-cell:last-child {
+.strip-cell:last-child,
+.step-item:last-child {
   border-right: 0;
 }
 
@@ -224,21 +226,9 @@
   font-size: 0.92rem;
 }
 
-.landing-steps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-}
-
 .step-item {
   padding: 1.4rem;
   border-right: 1px solid var(--line);
-}
-
-.step-item:last-child {
-  border-right: 0;
 }
 
 .step-num {

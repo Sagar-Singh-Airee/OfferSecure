@@ -1,15 +1,51 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import zlib from "node:zlib";
+import type { Request } from "express";
 import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
+import { createConfiguredServer, createShutdownHandler } from "../../server.js";
 import { createExpressApp } from "../app.js";
 import { getSettings } from "../config.js";
 import { validateUpload } from "../domain.js";
+import {
+  RollingWindowRateLimiter,
+  assertSameOrigin,
+  isAllowedCorsOrigin,
+  requestOrigin,
+} from "../http.js";
 import { runOptionalOcr } from "../ocr.js";
+import {
+  hydrateCompany,
+  hydrateReport,
+  hydrateUser,
+  serializeCompany,
+  serializeReport,
+  serializeUser,
+} from "../persistence.js";
 import { exchangeFirebaseToken } from "../services/authService.js";
+import {
+  listAdminCompanies,
+  listAdminUsers,
+  revokeCompanyKeyByAdmin,
+  updateAdminUserRole,
+} from "../services/adminService.js";
 import { submitFraudReport, transitionModerationReport } from "../services/fraudService.js";
-import { issueSignedOffer } from "../services/issuerService.js";
+import {
+  buildOfferPdfArtifact,
+  buildOfferQrArtifact,
+  getIssuerCompanyProfile,
+  getPublicOfferVerification,
+  issueSignedOffer,
+  listCompanyIssuedOffers,
+  revokeCompanyKey,
+  revokeCompanyOffer,
+  rotateCompanyKey,
+  verifyIssuerDomain,
+} from "../services/issuerService.js";
 import { createPayPassportShare, redeemShareToken } from "../services/shareService.js";
 import { AppStore } from "../store.js";
 import { createShareSchema, parseWithSchema } from "../validation.js";
@@ -353,5 +389,235 @@ describe("Security hardening regressions", () => {
     );
     expect(prodHttpUrl.status).toBe("FAILED");
     expect(neverFetch).not.toHaveBeenCalled();
+  });
+
+  it("sets sandboxed CSP and no-store headers on QR/PDF artifacts, enforces rate limits on issuer/admin routes, and rejects malformed JSON with RFC 9457 400", async () => {
+    const settings = {
+      ...getSettings(),
+      dataFilePath: ":memory:",
+      sensitiveRateLimitPerMinute: 2,
+    };
+    const store = new AppStore(":memory:");
+    await store.seedDemoData(settings);
+    const app = createExpressApp(settings, store);
+    const srv = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port = (srv.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const malformedRes = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{bad-json",
+      });
+      expect(malformedRes.status).toBe(400);
+      expect(malformedRes.headers.get("content-type")).toContain("application/problem+json");
+
+      const hrLogin = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "hr@acme.test", password: "demo-password-change-me" }),
+      });
+      const { access_token: hrToken } = (await hrLogin.json()) as { access_token: string };
+
+      const hrUser = store.findUserByEmail("hr@acme.test")!;
+      const aliceUser = store.findUserByEmail("alice@example.test")!;
+      const issued = issueSignedOffer(
+        hrUser,
+        { candidate_user_id: aliceUser.id, base_minor: 1_500_000, currency: "USD", title: "Staff Engineer" },
+        settings,
+        store,
+      );
+      const issuedId = issued.id;
+
+      const qrRes = await fetch(`${baseUrl}/issuer/offers/${issuedId}/qr`, {
+        headers: { Authorization: `Bearer ${hrToken}` },
+      });
+      expect(qrRes.status).toBe(200);
+      expect(qrRes.headers.get("cache-control")).toBe("no-store");
+      expect(qrRes.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; style-src 'none'; sandbox",
+      );
+      expect(qrRes.headers.get("content-type")).toContain("image/svg+xml");
+
+      const pdfRes = await fetch(`${baseUrl}/issuer/offers/${issuedId}/pdf`, {
+        headers: { Authorization: `Bearer ${hrToken}` },
+      });
+      expect(pdfRes.status).toBe(200);
+      expect(pdfRes.headers.get("cache-control")).toBe("no-store");
+
+      // Next request hits sensitive rate limit (4/min) across /issuer/* routes
+      const rateLimitedRes = await fetch(`${baseUrl}/issuer/company`, {
+        headers: { Authorization: `Bearer ${hrToken}` },
+      });
+      expect(rateLimitedRes.status).toBe(429);
+      expect(rateLimitedRes.headers.get("retry-after")).toBe("60");
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("enforces production CSP/HSTS/CORP headers, rejects unauthorized CORS preflight with 403, and bounds rate-limiter memory", async () => {
+    const baseSettings = getSettings();
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    const prodSettings = {
+      ...baseSettings,
+      env: "production",
+      jwtSecret: "test-production-jwt-secret-minimum-32-chars",
+      masterKeyBytes: Buffer.alloc(32, 9),
+      keyRing: new Map([["v1", Buffer.alloc(32, 9)]]),
+      dataFilePath: ":memory:",
+      corsOrigins: ["https://trusted.offersecure.example"],
+    };
+    const app = createExpressApp(prodSettings, new AppStore(":memory:"));
+    const srv = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const port = (srv.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const allowedOptions = await fetch(`${baseUrl}/health`, {
+        method: "OPTIONS",
+        headers: { Origin: "https://trusted.offersecure.example" },
+      });
+      expect(allowedOptions.status).toBe(204);
+      expect(allowedOptions.headers.get("access-control-allow-origin")).toBe(
+        "https://trusted.offersecure.example",
+      );
+      expect(allowedOptions.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+
+      const deniedOptions = await fetch(`${baseUrl}/health`, {
+        method: "OPTIONS",
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(deniedOptions.status).toBe(403);
+
+      const healthRes = await fetch(`${baseUrl}/health`, {
+        headers: { "x-request-id": "bad request id!" },
+      });
+      expect(healthRes.headers.get("strict-transport-security")).toContain("max-age=31536000");
+      expect(healthRes.headers.get("content-security-policy")).toContain("https://accounts.google.com");
+      expect(healthRes.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+
+    // Bound rate limiter map size under high-cardinality IP/client traffic
+    const limiter = new RollingWindowRateLimiter();
+    for (let i = 0; i < 10_050; i += 1) {
+      expect(limiter.allow(`client-${i}`, 5)).toBe(true);
+    }
+
+    const fakeReq = {
+      protocol: "https",
+      headers: {
+        host: "app.offersecure.example",
+        "x-forwarded-host": "trusted.offersecure.example",
+        "x-forwarded-proto": "https",
+        "sec-fetch-site": "cross-site",
+      },
+    } as unknown as Request;
+    expect(requestOrigin(fakeReq, prodSettings)).toBe("https://trusted.offersecure.example");
+    expect(isAllowedCorsOrigin("not a url", fakeReq, prodSettings)).toBe(false);
+    expect(() => assertSameOrigin(fakeReq, prodSettings)).toThrow(/Cross-origin cookie request denied/);
+  });
+
+  it("boots static production app via server.ts and covers issuer, admin, and persistence edge paths", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "offersecure-static-"));
+    try {
+      const settings = { ...getSettings(), dataFilePath: ":memory:" };
+      const store = new AppStore(":memory:");
+      const appNoIndex = await createConfiguredServer(settings, store, true, tmpDir);
+      const srv = await new Promise<ReturnType<typeof appNoIndex.listen>>((resolve) => {
+        const s = appNoIndex.listen(0, "127.0.0.1", () => resolve(s));
+      });
+      const port = (srv.address() as AddressInfo).port;
+      const missingRes = await fetch(`http://127.0.0.1:${port}/dashboard`);
+      expect(missingRes.status).toBe(404);
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+
+      fs.writeFileSync(path.join(tmpDir, "index.html"), "<!doctype html><title>OfferSecure</title>");
+      const appWithIndex = await createConfiguredServer(settings, store, true, tmpDir);
+      const srv2 = await new Promise<ReturnType<typeof appWithIndex.listen>>((resolve) => {
+        const s = appWithIndex.listen(0, "127.0.0.1", () => resolve(s));
+      });
+      const port2 = (srv2.address() as AddressInfo).port;
+      const spaRes = await fetch(`http://127.0.0.1:${port2}/dashboard`);
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain("OfferSecure");
+      await new Promise<void>((resolve) => srv2.close(() => resolve()));
+
+      const flushSync = vi.fn(() => {
+        throw new Error("disk full");
+      });
+      const close = vi.fn((cb?: () => void) => cb?.());
+      const onExit = vi.fn();
+      const shutdown = createShutdownHandler({ close } as never, { flushSync }, onExit);
+      shutdown(0);
+      shutdown(1);
+      expect(flushSync).toHaveBeenCalledTimes(1);
+      expect(onExit).toHaveBeenCalledWith(0);
+
+      // Issuer, admin, and persistence roundtrips
+      const hr = store.findUserByEmail("hr@acme.test")!;
+      const alice = store.findUserByEmail("alice@example.test")!;
+      const admin = store.findUserByEmail("admin@example.test")!;
+      expect(getIssuerCompanyProfile(alice, store)).toBeNull();
+      const hrCompany = store.companies.get(hr.company_id!)!;
+      hrCompany.dns_verification_token = null;
+      expect(getIssuerCompanyProfile(hr, store)?.dns_txt_record).toContain("offersecure-verify=");
+
+      const issued = issueSignedOffer(
+        hr,
+        { candidate_user_id: alice.id, base_minor: 2_000_000, currency: "USD", title: "Security Lead" },
+        settings,
+        store,
+      );
+      expect(listCompanyIssuedOffers(hr, store).length).toBeGreaterThan(0);
+      expect(listCompanyIssuedOffers(alice, store)).toEqual([]);
+      expect(buildOfferPdfArtifact(hr, issued.id, "https://offer.test", store).filename).toContain(".pdf");
+      expect(buildOfferQrArtifact(hr, issued.id, "https://offer.test", store)).toContain("<svg");
+      expect(revokeCompanyOffer(hr, issued.id, store).status).toBe("REVOKED");
+      const pubId = issued.verify_path.replace("/verify/", "");
+      expect(getPublicOfferVerification(pubId, store).status).toBe("REVOKED");
+      expect(() => revokeCompanyOffer(alice, issued.id, store)).toThrow(/Resource not found/);
+      expect(() => getPublicOfferVerification("unknown-id", store)).toThrow(/Verification record not found/);
+
+      await expect(
+        verifyIssuerDomain(hr, true, { ...settings, env: "production" }, store),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        verifyIssuerDomain(hr, false, settings, store),
+      ).rejects.toMatchObject({ status: 409 });
+
+      expect(listAdminUsers(10, 0, store).items.length).toBeGreaterThan(0);
+      expect(listAdminCompanies(store).length).toBeGreaterThan(0);
+      expect(() => updateAdminUserRole(admin, "missing-user", "VERIFIER", null, store)).toThrow(/not found/);
+      expect(() => updateAdminUserRole(admin, alice.id, "VERIFIER", "missing-co", store)).toThrow(/company/);
+      expect(revokeCompanyKeyByAdmin(admin, hrCompany.id, store).status).toBe("key_revoked");
+      expect(() => revokeCompanyKeyByAdmin(admin, "missing-co", store)).toThrow(/not found/);
+      expect(() => rotateCompanyKey(hr, false, settings, store)).toThrow(/permanently revoked/);
+      expect(revokeCompanyKey(hr, store).status).toBe("key_revoked");
+
+      const lockedUser = { ...alice, locked_until: new Date() };
+      expect(hydrateUser(serializeUser(lockedUser)).locked_until).toBeInstanceOf(Date);
+      const coRoundtrip = hydrateCompany(serializeCompany({ ...hrCompany, previous_public_keys: [{ version: 1, public_key: hrCompany.public_key, revoked: true }] }));
+      expect(coRoundtrip.previous_public_keys?.[0]?.revoked).toBe(true);
+      const report = submitFraudReport(
+        alice,
+        { category: "scam", identifier: "bad@scam.test", offer_id: null, description: "Upfront fee demand", evidence: "receipt" },
+        settings,
+        store,
+      );
+      const storedReport = store.fraudReports.get(report.id)!;
+      expect(hydrateReport(serializeReport(storedReport)).encrypted_evidence).toBeInstanceOf(Buffer);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

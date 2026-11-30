@@ -63,6 +63,7 @@ export function IssuedOffersPanel({
                 <button
                   className="secondary"
                   type="button"
+                  aria-label={`Download PDF for ${item.title}`}
                   disabled={busy === `pdf:${item.id}`}
                   onClick={() => void onDownloadArtifact(item.id, "pdf")}
                 >
@@ -71,6 +72,7 @@ export function IssuedOffersPanel({
                 <button
                   className="secondary"
                   type="button"
+                  aria-label={`Download QR SVG for ${item.title}`}
                   disabled={busy === `qr:${item.id}`}
                   onClick={() => void onDownloadArtifact(item.id, "qr")}
                 >
@@ -80,6 +82,7 @@ export function IssuedOffersPanel({
                   <button
                     className="secondary"
                     type="button"
+                    aria-label={`Revoke offer ${item.title}`}
                     disabled={busy === `revoke:${item.id}`}
                     onClick={() => void onRevokeOffer(item.id)}
                   >

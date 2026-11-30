@@ -1,28 +1,32 @@
 import fs from "node:fs";
+import type http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import express, { type Request, type Response } from "express";
 import { createServer as createViteServer } from "vite";
 import { createExpressApp } from "./server/app.js";
-import { getSettings } from "./server/config.js";
-import { store } from "./server/store.js";
+import { getSettings, type AppSettings } from "./server/config.js";
+import { store, type AppStore } from "./server/store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, "frontend");
 const distDir = path.resolve(frontendRoot, "dist");
 
 /**
- * Boots the OfferSecure backend API alongside Vite dev middleware (development)
- * or prebuilt static frontend assets (production) with graceful WAL flush on exit.
+ * Mounts either prebuilt production static assets (with SPA fallback) or Vite dev middleware
+ * onto the configured OfferSecure Express application.
  */
-async function main(): Promise<void> {
-  const settings = getSettings();
-  store.setDataFilePath(settings.dataFilePath);
-  await store.seedDemoData(settings);
+export async function createConfiguredServer(
+  settings: AppSettings,
+  appStore: AppStore = store,
+  isProd = process.env.NODE_ENV === "production",
+  staticDir = distDir,
+): Promise<express.Express> {
+  appStore.setDataFilePath(settings.dataFilePath);
+  await appStore.seedDemoData(settings);
 
-  const app = createExpressApp(settings, store);
+  const app = createExpressApp(settings, appStore);
 
-  const isProd = process.env.NODE_ENV === "production";
   if (!isProd) {
     const vite = await createViteServer({
       root: frontendRoot,
@@ -32,9 +36,9 @@ async function main(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distDir));
+    app.use(express.static(staticDir));
     app.get("*", (_req: Request, res: Response) => {
-      const indexHtml = path.join(distDir, "index.html");
+      const indexHtml = path.join(staticDir, "index.html");
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
@@ -43,25 +47,45 @@ async function main(): Promise<void> {
     });
   }
 
+  return app;
+}
+
+/**
+ * Creates a graceful shutdown handler that flushes WAL state and closes the HTTP server.
+ */
+export function createShutdownHandler(
+  httpServer: Pick<http.Server, "close">,
+  appStore: Pick<AppStore, "flushSync"> = store,
+  onExit: (code: number) => void = (code) => process.exit(code),
+): (exitCode?: number) => void {
+  let shuttingDown = false;
+  return (exitCode = 0): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      appStore.flushSync();
+    } catch (flushErr) {
+      console.error("Failed to flush store during shutdown:", flushErr);
+    }
+    const forceExitTimer = setTimeout(() => onExit(exitCode), 5000);
+    forceExitTimer.unref();
+    httpServer.close(() => onExit(exitCode));
+  };
+}
+
+/**
+ * Boots the OfferSecure backend API alongside Vite dev middleware (development)
+ * or prebuilt static frontend assets (production) with graceful WAL flush on exit.
+ */
+async function main(): Promise<void> {
+  const settings = getSettings();
+  const app = await createConfiguredServer(settings, store);
   const port = Number(process.env.PORT) || 3000;
   const httpServer = app.listen(port, "0.0.0.0", () => {
     console.log(`OfferSecure listening on http://0.0.0.0:${port}`);
   });
 
-  let shuttingDown = false;
-  const shutdown = (exitCode = 0): void => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    try {
-      store.flushSync();
-    } catch (flushErr) {
-      console.error("Failed to flush store during shutdown:", flushErr);
-    }
-    const forceExitTimer = setTimeout(() => process.exit(exitCode), 5000);
-    forceExitTimer.unref();
-    httpServer.close(() => process.exit(exitCode));
-  };
-
+  const shutdown = createShutdownHandler(httpServer, store);
   process.once("SIGINT", () => shutdown(0));
   process.once("SIGTERM", () => shutdown(0));
   process.once("uncaughtException", (err) => {
@@ -74,7 +98,10 @@ async function main(): Promise<void> {
   });
 }
 
-main().catch((err) => {
-  console.error("Failed to start OfferSecure server:", err);
-  process.exit(1);
-});
+const isEntrypoint = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error("Failed to start OfferSecure server:", err);
+    process.exit(1);
+  });
+}

@@ -17,6 +17,7 @@ const AUTH_RATE_PATHS = new Set([
   "/auth/firebase/exchange",
   "/auth/refresh",
   "/auth/session",
+  "/auth/logout",
 ]);
 
 const SENSITIVE_EXACT_PATHS = new Set([
@@ -25,6 +26,7 @@ const SENSITIVE_EXACT_PATHS = new Set([
   "/shares",
   "/blacklist",
   "/directory/summary",
+  "/me",
 ]);
 
 function isSensitiveApiPath(path: string, isHtmlNavigation: boolean): boolean {
@@ -35,7 +37,11 @@ function isSensitiveApiPath(path: string, isHtmlNavigation: boolean): boolean {
     SENSITIVE_EXACT_PATHS.has(path) ||
     path.startsWith("/offers/") ||
     path.startsWith("/shares/") ||
-    path.startsWith("/moderation/")
+    path.startsWith("/moderation/") ||
+    path.startsWith("/issuer/") ||
+    path.startsWith("/admin/") ||
+    path.startsWith("/audit/") ||
+    path.startsWith("/me/")
   );
 }
 

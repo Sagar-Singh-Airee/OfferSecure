@@ -173,9 +173,11 @@ export async function downloadProtectedFile(
   }
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
+  const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_") || "artifact";
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = filename;
+  link.download = safeFilename;
+  link.rel = "noopener";
   document.body.appendChild(link);
   link.click();
   link.remove();

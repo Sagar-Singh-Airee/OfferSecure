@@ -32,36 +32,38 @@ export function PublicSharePage(): JSX.Element {
   }
 
   return (
-    <main className="public-page" id="main-content" tabIndex={-1}>
+    <>
       <a className="skip" href="#main-content">
         {copy.skip}
       </a>
-      <p className="eyebrow">OfferSecure · Pay Passport</p>
-      <h1>Consented compensation record</h1>
-      {result.isPending && <LoadingSkeleton count={3} label="Decrypting permitted fields…" />}
-      {result.error && (
-        <Alert
-          variant="error"
-          message={toErrorMessage(
-            result.error,
-            "This share link is expired, revoked, or unavailable.",
-          )}
-        />
-      )}
-      {result.data && (
-        <section className="panel panel--elevated">
-          <p className="muted">
-            Only fields explicitly authorized by the candidate are disclosed below.
-          </p>
-          <KeyValueList
-            items={Object.entries(result.data.fields).map(([name, value]) => ({
-              id: name,
-              label: name.replace(/_/g, " ").toUpperCase(),
-              value: renderFieldValue(value),
-            }))}
+      <main className="public-page" id="main-content" tabIndex={-1}>
+        <p className="eyebrow">OfferSecure · Pay Passport</p>
+        <h1>Consented compensation record</h1>
+        {result.isPending && <LoadingSkeleton count={3} label="Decrypting permitted fields…" />}
+        {result.error && (
+          <Alert
+            variant="error"
+            message={toErrorMessage(
+              result.error,
+              "This share link is expired, revoked, or unavailable.",
+            )}
           />
-        </section>
-      )}
-    </main>
+        )}
+        {result.data && (
+          <section className="panel panel--elevated">
+            <p className="muted">
+              Only fields explicitly authorized by the candidate are disclosed below.
+            </p>
+            <KeyValueList
+              items={Object.entries(result.data.fields).map(([name, value]) => ({
+                id: name,
+                label: name.replace(/_/g, " ").toUpperCase(),
+                value: renderFieldValue(value),
+              }))}
+            />
+          </section>
+        )}
+      </main>
+    </>
   );
 }

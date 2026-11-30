@@ -1,9 +1,10 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { fraudApi, offersApi } from "../api";
+import { fraudApi } from "../api";
 import { FiledReportsPanel } from "../components/fraud/FiledReportsPanel";
 import { Alert, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { useOffersQuery } from "../hooks/useWorkspaceQueries";
 import { toErrorMessage } from "../utils/format";
 
 /**
@@ -11,10 +12,7 @@ import { toErrorMessage } from "../utils/format";
  */
 export function ReportFraudPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
-  const offers = useQuery({
-    queryKey: ["offers"],
-    queryFn: ({ signal }) => offersApi.list(token, undefined, signal),
-  });
+  const offers = useOffersQuery(token);
   const myReports = useQuery({
     queryKey: ["my-reports"],
     queryFn: ({ signal }) => fraudApi.listMyReports(token, signal),

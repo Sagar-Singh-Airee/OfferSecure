@@ -43,17 +43,23 @@ export function createExpressApp(settings: AppSettings, appStore: AppStore = sto
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 
     // Enforce strict origin-matched CORS only (never wildcard `*` on credentialed routes)
     const originHeader = req.headers.origin;
-    if (typeof originHeader === "string" && isAllowedCorsOrigin(originHeader, req, settings)) {
-      res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Origin", originHeader);
-      res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID");
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-      if (req.method === "OPTIONS") {
-        res.status(204).end();
+    if (typeof originHeader === "string") {
+      if (isAllowedCorsOrigin(originHeader, req, settings)) {
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Origin", originHeader);
+        res.setHeader("Access-Control-Allow-Credentials", "true");
+        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+        if (req.method === "OPTIONS") {
+          res.status(204).end();
+          return;
+        }
+      } else if (req.method === "OPTIONS") {
+        res.status(403).end();
         return;
       }
     }
@@ -67,7 +73,7 @@ export function createExpressApp(settings: AppSettings, appStore: AppStore = sto
       // Use CSP frame-ancestors instead of X-Frame-Options: DENY so hosted sandbox previews remain embeddable
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
+        "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://accounts.google.com; frame-src 'self' https://accounts.google.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://accounts.google.com",
       );
     }
     next();

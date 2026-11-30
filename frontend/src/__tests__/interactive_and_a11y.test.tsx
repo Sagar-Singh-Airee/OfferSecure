@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import type { ReactNode } from "react";
@@ -59,6 +59,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("supports AuthPage mode switching via click and ArrowLeft/ArrowRight keys, demo quick-fill, password reveal, and strength meter", async () => {
@@ -855,5 +856,629 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     expect(contrast("#ffffff", tokens.get("--brand")!)).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#ffffff", tokens.get("--brand-dark")!)).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#ffffff", tokens.get("--bad")!)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("supports role updates, audit verification, and ConfirmModal company key revocation in AdminDashboard", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/admin/users")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "11111111-1111-4111-8111-111111111111",
+                email: "candidate@example.test",
+                role: "CANDIDATE",
+                company_id: null,
+                created_at: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/admin/companies")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "22222222-2222-4222-8222-222222222222",
+                name: "Acme Robotics",
+                domain: "acme.test",
+                domain_verified: true,
+                key_revoked: false,
+                created_at: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/admin/users/11111111-1111-4111-8111-111111111111/role") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ id: "11111111-1111-4111-8111-111111111111", role: "VERIFIER" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/admin/companies/22222222-2222-4222-8222-222222222222/revoke-key") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "22222222-2222-4222-8222-222222222222", status: "key_revoked" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/audit/verify")) {
+        return new Response(JSON.stringify({ valid: true, checked: 14, first_broken_id: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const admin: User = { id: "admin-1", email: "admin@example.test", role: "SYSTEM_ADMIN" };
+    const { container } = renderWithQuery(
+      <WorkspaceShell token="tok" user={admin} signOut={vi.fn()}>
+        <AdminDashboard token="tok" />
+      </WorkspaceShell>,
+    );
+
+    await waitFor(() => expect(screen.getByText("candidate@example.test")).toBeTruthy());
+    await assertNoAxeViolations(container);
+
+    await user.selectOptions(screen.getByLabelText("Role for candidate@example.test"), "VERIFIER");
+    await user.click(screen.getByRole("button", { name: "Save role for candidate@example.test" }));
+    await waitFor(() => expect(screen.getByText(/updated user 11111111 to VERIFIER/i)).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: "Verify audit chain" }));
+    await waitFor(() => expect(screen.getByText(/valid \(14\)/i)).toBeTruthy());
+
+    // Emergency key revocation requires explicit confirmation modal
+    await user.click(screen.getByRole("button", { name: "Revoke signing key for Acme Robotics" }));
+    expect(screen.getByRole("dialog", { name: "Revoke company signing key?" })).toBeTruthy();
+
+    // Cancelling leaves server untouched
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/revoke-key"))).toBe(false);
+
+    // Re-open and confirm
+    await user.click(screen.getByRole("button", { name: "Revoke signing key for Acme Robotics" }));
+    await user.click(screen.getByRole("button", { name: "Revoke key" }));
+    await waitFor(() =>
+      expect(screen.getByText(/revoked ed25519 signing key for acme robotics/i)).toBeTruthy(),
+    );
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/revoke-key"))).toBe(true);
+  });
+
+  it("files fraud reports and enforces appeal validation in ReportFraudPage and FiledReportsPanel", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/offers")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "off-1", filename: "offer.pdf", state: "VERIFIED", trust_level: "GREEN" }],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/reports") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "rep-blk-1234",
+                category: "payment scam",
+                status: "BLACKLISTED",
+                created_at: new Date().toISOString(),
+              },
+            ],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/reports") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "rep-new-9999", status: "REPORTED" }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/reports/rep-blk-1234/appeal") && init?.method === "POST") {
+        return new Response(JSON.stringify({ id: "rep-blk-1234", status: "APPEALED" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const candidate: User = { id: "u1", email: "alice@example.test", role: "CANDIDATE" };
+    const { container } = renderWithQuery(
+      <WorkspaceShell token="tok" user={candidate} signOut={vi.fn()}>
+        <ReportFraudPage token="tok" />
+      </WorkspaceShell>,
+    );
+
+    await waitFor(() => expect(screen.getByText("BLACKLISTED")).toBeTruthy());
+    await assertNoAxeViolations(container);
+
+    // Short appeal rationale fails client validation
+    await user.type(screen.getByLabelText("Appeal rationale for rep-blk-1234"), "Too short");
+    await user.click(screen.getByRole("button", { name: /submit appeal for payment scam/i }));
+    await waitFor(() => expect(screen.getByText(/appeal rationale must be at least 10 characters/i)).toBeTruthy());
+
+    // Valid appeal succeeds
+    await user.type(screen.getByLabelText("Appeal rationale for rep-blk-1234"), " with full supporting proof");
+    await user.click(screen.getByRole("button", { name: /submit appeal for payment scam/i }));
+    await waitFor(() => expect(screen.getByText(/appeal submitted for report rep-blk-/i)).toBeTruthy());
+
+    // File a new evidence-backed report
+    await user.type(screen.getByLabelText(/sender identifier/i), "scam-hr@fake.example");
+    await user.type(screen.getByLabelText(/incident summary/i), "Demanded registration fee before onboarding.");
+    await user.type(screen.getByLabelText(/supporting evidence/i), "Invoice ref #9921");
+    await user.click(screen.getByRole("button", { name: "Submit evidence-backed report" }));
+    await waitFor(() => expect(screen.getByText(/report rep-new- logged/i)).toBeTruthy());
+  });
+
+  it("renders IssuedOffersPanel actions and OfferDetailPage verification/AI/artifact workflows", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:offer-doc");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/issuer/company")) {
+        return new Response(
+          JSON.stringify({
+            company: {
+              id: "co-1",
+              name: "Acme Corp",
+              domain: "acme.com",
+              domain_verified: true,
+              key_revoked: false,
+              key_version: 2,
+              dns_txt_host: "_offersecure.acme.com",
+              dns_txt_record: "offersecure-verify=tok",
+              created_at: new Date().toISOString(),
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/issuer/offers") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "off-iss-1",
+                public_id: "pub-iss-1",
+                verify_path: "/verify/pub-iss-1",
+                state: "VERIFIED",
+                title: "Staff Engineer",
+                currency: "USD",
+                issued_at: new Date().toISOString(),
+                revoked_at: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/issuer/offers/off-iss-1/revoke")) {
+        return new Response(JSON.stringify({ id: "off-iss-1", state: "REVOKED" }), { status: 200 });
+      }
+      if (url.endsWith("/issuer/offers/off-iss-1/pdf") || url.endsWith("/issuer/offers/off-iss-1/qr")) {
+        return new Response(new Blob(["mock-artifact"]), { status: 200 });
+      }
+      if (url.endsWith("/offers/offer-detail-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "offer-detail-1",
+            filename: "detailed.pdf",
+            public_id: "off-iss-1",
+            state: "VERIFIED",
+            trust_level: "GREEN",
+            risk_score: 0,
+            created_at: new Date().toISOString(),
+            parsed: {
+              employer: "Acme Corp",
+              candidate_name: "Alice",
+              designation: "Staff Engineer",
+              base_minor: 18_000_000,
+              bonus_minor: 2_000_000,
+              joining_bonus_minor: 500_000,
+              equity: "1000 RSUs",
+              currency: "USD",
+              extraction_method: "pdf-flate-operators",
+              ocr_status: "SKIPPED",
+              missing_fields: ["joining_date"],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/offers/offer-detail-1/signals")) {
+        return new Response(
+          JSON.stringify({
+            signals: [{ name: "issuer_signature", level: "POSITIVE", evidence: "Valid Ed25519 signature" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/offers/offer-detail-1/verify")) {
+        return new Response(JSON.stringify({ trust_level: "GREEN", risk_score: 0, reasons: [] }), { status: 200 });
+      }
+      if (url.endsWith("/offers/offer-detail-1/ai-explanation")) {
+        return new Response(
+          JSON.stringify({
+            summary: "Verified Acme Corp signature with zero risk flags.",
+            disclaimer: "Advisory explanation only.",
+            provider: "deterministic-fallback",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const hr: User = { id: "u2", email: "hr@acme.test", role: "HR_ADMIN" };
+    const issuerView = renderWithQuery(
+      <WorkspaceShell token="tok" user={hr} signOut={vi.fn()}>
+        <IssuerDashboard token="tok" />
+      </WorkspaceShell>,
+    );
+    await waitFor(() => expect(screen.getByText("Staff Engineer")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Download PDF for Staff Engineer" }));
+    await user.click(screen.getByRole("button", { name: "Download QR SVG for Staff Engineer" }));
+    await user.click(screen.getByRole("button", { name: "Revoke offer Staff Engineer" }));
+    await waitFor(() => expect(screen.getByText(/issued offer off-iss- revoked/i)).toBeTruthy());
+    issuerView.unmount();
+
+    const candidate: User = { id: "u1", email: "alice@example.test", role: "CANDIDATE" };
+    const detailView = renderWithQuery(
+      <WorkspaceShell token="tok" user={candidate} signOut={vi.fn()}>
+        <Routes>
+          <Route path="/offers/:offerId" element={<OfferDetailPage token="tok" />} />
+        </Routes>
+      </WorkspaceShell>,
+      "/offers/offer-detail-1",
+    );
+    await waitFor(() => expect(screen.getByText("1000 RSUs")).toBeTruthy());
+    expect(screen.getByText(/missing or ambiguous fields: joining_date/i)).toBeTruthy();
+    await assertNoAxeViolations(detailView.container);
+
+    await user.click(screen.getByRole("button", { name: "Re-run verification" }));
+    await waitFor(() => expect(screen.getByText(/assessment complete: green/i)).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: "AI plain-language explanation" }));
+    await waitFor(() => expect(screen.getByText(/verified acme corp signature/i)).toBeTruthy());
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/offers/offer-detail-1/ai-explanation"))).toBe(true);
+    detailView.unmount();
+  });
+
+  it("drives RootApp sign-in, role-guarded routing, AuthPage registration, aria-invalid errors, and sign-out", async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    let currentUser: User = { id: "u-cand", email: "newcand@example.test", role: "CANDIDATE" };
+    let failLogin = true;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/register")) {
+        return new Response(JSON.stringify({ id: currentUser.id, role: currentUser.role }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/auth/login")) {
+        if (failLogin) {
+          return new Response(JSON.stringify({ detail: "Invalid credentials" }), {
+            status: 401,
+            headers: { "Content-Type": "application/problem+json" },
+          });
+        }
+        return new Response(JSON.stringify({ access_token: "fresh-tok", token_type: "bearer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/auth/logout")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/me")) {
+        return new Response(JSON.stringify(currentUser), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/directory/summary")) {
+        return new Response(JSON.stringify({ verified_companies: [], blacklist_advisories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const appView = renderWithQuery(<RootApp />, "/login");
+    await waitFor(() => expect(screen.getByRole("heading", { name: /welcome back/i })).toBeTruthy());
+
+    // Keyboard End/Home switch tabs cleanly
+    const signInTab = screen.getByRole("tab", { name: "Sign in" });
+    signInTab.focus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "Create account" }).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{Home}");
+    expect(signInTab.getAttribute("aria-selected")).toBe("true");
+
+    // Failed login binds aria-invalid and aria-describedby on inputs
+    await user.type(screen.getByLabelText("Email address"), "newcand@example.test");
+    await user.type(screen.getByLabelText("Password"), "StrongPassphrase2026!");
+    await user.click(screen.getByRole("button", { name: /sign in to workspace/i }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/invalid credentials/i));
+    expect(screen.getByLabelText("Email address").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText("Password").getAttribute("aria-invalid")).toBe("true");
+
+    // Switch to Create account and complete registration -> transitions into AuthenticatedApp
+    failLogin = false;
+    await user.click(screen.getByRole("tab", { name: "Create account" }));
+    await user.click(screen.getByRole("button", { name: /create secure workspace/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy());
+
+    // Sign out returns to LandingPage
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: /verify offer authenticity/i })).toBeTruthy());
+    appView.unmount();
+
+    // Role-guarded routes redirect VERIFIER on /offers to /workspace
+    currentUser = { id: "u-ver", email: "verifier@example.test", role: "VERIFIER" };
+    window.localStorage.setItem("offersecure_session_hint", "1");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.endsWith("/auth/session")) {
+        return new Response(
+          JSON.stringify({ authenticated: true, access_token: "ver-tok", user: currentUser }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/directory/summary")) {
+        return new Response(JSON.stringify({ verified_companies: [], blacklist_advisories: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ items: [], total: 0 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const verView = renderWithQuery(<RootApp />, "/offers");
+    await waitFor(() => expect(screen.getByRole("heading", { name: /restricted sender lookup/i })).toBeTruthy());
+    expect(fetchSpy).toHaveBeenCalled();
+    verView.unmount();
+  });
+
+  it("handles ModeratorDashboard queue selection, audit check, and transition + IssuerDashboard onboarding, key lifecycle, and offer issuance", async () => {
+    const user = userEvent.setup();
+    let companyState: {
+      id: string;
+      name: string;
+      domain: string;
+      domain_verified: boolean;
+      key_version: number;
+      key_revoked: boolean;
+      dns_txt_host: string;
+      dns_txt_record: string;
+      created_at: string;
+    } | null = null;
+    let modStatus: "REPORTED" | "UNDER_REVIEW" = "REPORTED";
+
+    const jsonRes = (payload: unknown, status = 200) =>
+      new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+
+    const handleIssuerFetch = (url: string, method: string): Response | null => {
+      if (url.endsWith("/issuer/company") && method === "GET") return jsonRes({ company: companyState });
+      if (url.endsWith("/issuer/company") && method === "POST") {
+        companyState = {
+          id: "co-new-1",
+          name: "Nimbus Labs",
+          domain: "nimbus.example",
+          domain_verified: false,
+          key_version: 1,
+          key_revoked: false,
+          dns_txt_host: "_offersecure.nimbus.example",
+          dns_txt_record: "offersecure-verify=tok123",
+          created_at: new Date().toISOString(),
+        };
+        return jsonRes(companyState, 201);
+      }
+      if (url.endsWith("/issuer/company/verify-domain")) {
+        if (companyState) companyState.domain_verified = true;
+        return jsonRes({
+          verified: true,
+          mode: "simulated_demo",
+          note: "Demo domain verified.",
+          dns_txt_host: "_offersecure.nimbus.example",
+          dns_txt_record: "offersecure-verify=tok123",
+        });
+      }
+      if (url.endsWith("/issuer/company/rotate-key")) {
+        if (companyState) companyState.key_version = 2;
+        return jsonRes({ id: "co-new-1", key_version: 2, revoke_previous: false, status: "key_rotated" });
+      }
+      if (url.endsWith("/issuer/company/revoke-key")) {
+        if (companyState) companyState.key_revoked = true;
+        return jsonRes({ id: "co-new-1", status: "key_revoked" });
+      }
+      if (url.endsWith("/issuer/offers") && method === "POST") {
+        return jsonRes({ id: "off-signed-9", verify_path: "/verify/pub-signed-9", note: "Signed" }, 201);
+      }
+      return null;
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/moderation/reports")) {
+        return jsonRes({
+          items: [
+            {
+              id: "rep-mod-1",
+              category: "Advance-fee demand",
+              status: modStatus,
+              evidence_hash: "abcdef1234567890",
+              evidence_verified: modStatus !== "REPORTED",
+              created_at: new Date().toISOString(),
+            },
+          ],
+          total: 1,
+        });
+      }
+      if (url.endsWith("/moderation/reports/rep-mod-1") && method === "GET") {
+        return jsonRes({
+          id: "rep-mod-1",
+          status: modStatus,
+          category: "Advance-fee demand",
+          narrative: "Requested INR 5000 upfront deposit.",
+          evidence: "Payment screenshot hash abcdef",
+          evidence_hash: "abcdef1234567890",
+          evidence_verified: modStatus !== "REPORTED",
+        });
+      }
+      if (url.endsWith("/moderation/reports/rep-mod-1/transition")) {
+        modStatus = "UNDER_REVIEW";
+        return jsonRes({ id: "rep-mod-1", status: "UNDER_REVIEW" });
+      }
+      if (url.endsWith("/audit/verify")) {
+        return jsonRes({ valid: true, checked: 14, first_broken_id: null });
+      }
+      return handleIssuerFetch(url, method) ?? jsonRes({ items: [], total: 0 });
+    });
+
+    const sysAdmin: User = { id: "u-admin", email: "admin@example.test", role: "SYSTEM_ADMIN" };
+    const modView = renderWithQuery(
+      <WorkspaceShell token="tok" user={sysAdmin} signOut={vi.fn()}>
+        <ModeratorDashboard token="tok" user={sysAdmin} />
+      </WorkspaceShell>,
+    );
+    await waitFor(() => expect(screen.getByText("Advance-fee demand")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Verify audit chain" }));
+    await waitFor(() => expect(screen.getByText(/verified 14 audit entries/i)).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: /advance-fee demand/i }));
+    await waitFor(() => expect(screen.getByText(/requested inr 5000 upfront deposit/i)).toBeTruthy());
+    await assertNoAxeViolations(modView.container);
+
+    await user.click(screen.getByLabelText(/mark submitted evidence as verified/i));
+    await user.type(screen.getByLabelText(/moderator rationale/i), "Corroborated fee screenshot against payment trace.");
+    await user.click(screen.getByRole("button", { name: "Record moderation decision" }));
+    await waitFor(() => expect(screen.getByText(/moved to under_review/i)).toBeTruthy());
+    modView.unmount();
+
+    const hr: User = { id: "u-hr", email: "hr@nimbus.example", role: "HR_ADMIN" };
+    const issuerView = renderWithQuery(
+      <WorkspaceShell token="tok" user={hr} signOut={vi.fn()}>
+        <IssuerDashboard token="tok" />
+      </WorkspaceShell>,
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: /onboard company & generate key/i })).toBeTruthy());
+    await user.type(screen.getByLabelText("Legal company name"), "Nimbus Labs");
+    await user.type(screen.getByLabelText("Corporate domain"), "nimbus.example");
+    await user.click(screen.getByRole("button", { name: /onboard company & generate key/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /simulate verification/i })).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: /simulate verification/i }));
+    await waitFor(() => expect(screen.getByText("Demo domain verified.")).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: /^rotate signing key$/i }));
+    await waitFor(() => expect(screen.getByText(/rotated company ed25519 signing key to version v2/i)).toBeTruthy());
+
+    await user.type(screen.getByLabelText(/candidate user id/i), "11111111-1111-4111-8111-111111111111");
+    await user.type(screen.getByLabelText(/role title/i), "Principal Engineer");
+    await user.type(screen.getByLabelText(/annual base/i), "32000000");
+    await user.click(screen.getByRole("button", { name: /sign & issue offer/i }));
+    await waitFor(() => expect(screen.getByText(/signed offer issued/i)).toBeTruthy());
+    await assertNoAxeViolations(issuerView.container);
+
+    await user.click(screen.getByRole("button", { name: /revoke signing key/i }));
+    const confirmDialog = await screen.findByRole("dialog");
+    expect(confirmDialog).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /revoke permanently/i }));
+    await waitFor(() => expect(screen.getByText(/signing key revoked permanently/i)).toBeTruthy());
+    issuerView.unmount();
+  });
+
+  it("verifies skip-link outside main on PublicVerifyPage/PublicSharePage, image fallbacks, and lookup navigation on LandingPage", async () => {
+    const user = userEvent.setup();
+    const landingView = renderWithQuery(
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/verify/:publicId" element={<div data-testid="verified-route">Navigated</div>} />
+      </Routes>,
+      "/",
+    );
+    const images = landingView.container.querySelectorAll("img");
+    for (const img of images) {
+      fireEvent.error(img);
+    }
+    await waitFor(() => expect(landingView.container.querySelectorAll('.media-fallback[role="img"]')).toHaveLength(2));
+    await assertNoAxeViolations(landingView.container);
+
+    await user.type(landingView.container.querySelector("#landing-public-id") as HTMLInputElement, "off_test_99");
+    await user.click(screen.getByRole("button", { name: "Verify status" }));
+    await waitFor(() => expect(screen.getByTestId("verified-route")).toBeTruthy());
+    landingView.unmount();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("/verify/revoked-id")) {
+        return new Response(
+          JSON.stringify({ status: "REVOKED", company: "Acme Corp", issue_date: "2026-11-01", identity: "Hidden" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/shares/bad-share")) {
+        return new Response(JSON.stringify({ detail: "Share expired" }), {
+          status: 410,
+          headers: { "Content-Type": "application/problem+json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const verifyView = renderWithQuery(
+      <Routes>
+        <Route path="/verify/:publicId" element={<PublicVerifyPage />} />
+      </Routes>,
+      "/verify/revoked-id",
+    );
+    await waitFor(() => expect(screen.getByText("REVOKED")).toBeTruthy());
+    const verifySkip = verifyView.container.querySelector("a.skip") as HTMLElement;
+    const verifyMain = verifyView.container.querySelector("main#main-content") as HTMLElement;
+    expect(verifySkip).toBeTruthy();
+    expect(verifyMain.contains(verifySkip)).toBe(false);
+    await assertNoAxeViolations(verifyView.container);
+    verifyView.unmount();
+
+    const shareErrView = renderWithQuery(
+      <Routes>
+        <Route path="/share/:token" element={<PublicSharePage />} />
+      </Routes>,
+      "/share/bad-share",
+    );
+    await waitFor(() => expect(shareErrView.getByRole("alert").textContent).toMatch(/share expired/i));
+    const shareSkip = shareErrView.container.querySelector("a.skip") as HTMLElement;
+    const shareMain = shareErrView.container.querySelector("main#main-content") as HTMLElement;
+    expect(shareSkip).toBeTruthy();
+    expect(shareMain.contains(shareSkip)).toBe(false);
+    await assertNoAxeViolations(shareErrView.container);
+    shareErrView.unmount();
   });
 });

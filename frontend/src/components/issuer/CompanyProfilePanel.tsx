@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import type { CompanyProfile } from "../../api";
-import { Alert, CopyButton, KeyValueList, LoadingSkeleton, StatusBadge } from "../Ui";
+import { Alert, ConfirmModal, CopyButton, KeyValueList, LoadingSkeleton, StatusBadge } from "../Ui";
 
 interface CompanyProfilePanelProps {
   company: CompanyProfile | null;
@@ -119,10 +119,16 @@ function CompanyKeyControls({
   onRevokeKey: () => Promise<void>;
 }): JSX.Element {
   const [revokePreviousOnRotate, setRevokePreviousOnRotate] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   async function handleRotate(): Promise<void> {
     await onRotateKey(revokePreviousOnRotate);
     setRevokePreviousOnRotate(false);
+  }
+
+  async function handleConfirmedRevoke(): Promise<void> {
+    await onRevokeKey();
+    setConfirmOpen(false);
   }
 
   return (
@@ -149,11 +155,20 @@ function CompanyKeyControls({
           className="secondary"
           type="button"
           disabled={busy === "revoke-key"}
-          onClick={() => void onRevokeKey()}
+          onClick={() => setConfirmOpen(true)}
         >
           {busy === "revoke-key" ? "Revoking…" : "Revoke signing key"}
         </button>
       </div>
+      <ConfirmModal
+        open={confirmOpen}
+        title="Permanently revoke company signing key?"
+        description="This immediately blocks new offer issuance and flags all offers signed by this company as revoked. This cannot be undone."
+        confirmLabel="Revoke permanently"
+        busy={busy === "revoke-key"}
+        onConfirm={() => void handleConfirmedRevoke()}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </div>
   );
 }

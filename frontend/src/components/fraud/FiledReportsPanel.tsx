@@ -62,6 +62,7 @@ export function FiledReportsPanel({
                   <button
                     className="secondary"
                     type="button"
+                    aria-label={`Submit appeal for ${r.category} report ${r.id.slice(0, 8)}`}
                     disabled={busy}
                     onClick={() => onSubmitAppeal(r.id)}
                   >

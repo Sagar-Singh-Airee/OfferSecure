@@ -16,6 +16,23 @@ export const googleSignInEnabled = firebaseEnabled && Boolean(googleClientId);
 
 type FirebasePasswordResult = { idToken?: string; error?: { message?: string } };
 
+async function postIdentityToolkit(action: string, payload: Record<string, unknown>): Promise<string> {
+  if (!apiKey) {
+    throw new Error("Firebase sign-in is not configured for this environment.");
+  }
+  const response = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:${action}?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const body = (await response.json()) as FirebasePasswordResult;
+  if (!response.ok || !body.idToken) throw new Error(firebaseError(body.error?.message));
+  return body.idToken;
+}
+
 /** Create or sign into a Firebase email/password account and return its short-lived ID token. */
 export async function firebasePasswordIdToken(
   email: string,
@@ -26,17 +43,7 @@ export async function firebasePasswordIdToken(
     throw new Error("Firebase sign-in is not configured for this environment.");
   }
   const action = register ? "signUp" : "signInWithPassword";
-  const response = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:${action}?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, returnSecureToken: true }),
-    },
-  );
-  const body = (await response.json()) as FirebasePasswordResult;
-  if (!response.ok || !body.idToken) throw new Error(firebaseError(body.error?.message));
-  return body.idToken;
+  return postIdentityToolkit(action, { email, password, returnSecureToken: true });
 }
 
 type GoogleCredentialResponse = { credential?: string };
@@ -109,22 +116,12 @@ export async function firebaseGoogleIdToken(): Promise<string> {
     });
   });
 
-  const response = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        postBody: `id_token=${encodeURIComponent(googleIdToken)}&providerId=google.com`,
-        requestUri: window.location.origin,
-        returnIdpCredential: true,
-        returnSecureToken: true,
-      }),
-    },
-  );
-  const body = (await response.json()) as FirebasePasswordResult;
-  if (!response.ok || !body.idToken) throw new Error(firebaseError(body.error?.message));
-  return body.idToken;
+  return postIdentityToolkit("signInWithIdp", {
+    postBody: `id_token=${encodeURIComponent(googleIdToken)}&providerId=google.com`,
+    requestUri: window.location.origin,
+    returnIdpCredential: true,
+    returnSecureToken: true,
+  });
 }
 
 function firebaseError(code?: string): string {

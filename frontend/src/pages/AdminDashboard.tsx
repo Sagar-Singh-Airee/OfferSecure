@@ -10,7 +10,7 @@ import {
   type PaginatedResponse,
   type Role,
 } from "../api";
-import { Alert, EmptyState, LoadingSkeleton, Page, StatGrid } from "../components/Ui";
+import { Alert, ConfirmModal, EmptyState, LoadingSkeleton, Page, StatGrid } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
 
@@ -61,6 +61,7 @@ function AdminUsersPanel({
                   <button
                     className="secondary"
                     type="button"
+                    aria-label={`Save role for ${u.email}`}
                     disabled={busyKey === `role:${u.id}` || selected === u.role}
                     onClick={() => onUpdateRole(u.id, u.role)}
                   >
@@ -117,6 +118,7 @@ function AdminCompaniesPanel({
                   <button
                     className="secondary"
                     type="button"
+                    aria-label={`Revoke signing key for ${c.name}`}
                     disabled={busyKey === `key:${c.id}`}
                     onClick={() => onRevokeKey(c.id, c.name)}
                   >
@@ -145,6 +147,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const [roleDrafts, setRoleDrafts] = useState<Record<string, Role>>({});
   const [auditResult, setAuditResult] = useState<AuditVerification | null>(null);
+  const [pendingRevoke, setPendingRevoke] = useState<{ id: string; name: string } | null>(null);
   const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
 
   const users = useQuery({
@@ -184,6 +187,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
       {
         fallback: "Could not revoke company key.",
         onSuccess: async () => {
+          setPendingRevoke(null);
           setNotice(`Revoked Ed25519 signing key for ${name}.`);
           await cache.invalidateQueries({ queryKey: ["admin-companies"] });
         },
@@ -258,9 +262,27 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
         <AdminCompaniesPanel
           companies={companies}
           busyKey={busyKey}
-          onRevokeKey={(companyId, name) => void revokeCompanyKey(companyId, name)}
+          onRevokeKey={(companyId, name) => setPendingRevoke({ id: companyId, name })}
         />
       </div>
+
+      <ConfirmModal
+        open={pendingRevoke !== null}
+        title="Revoke company signing key?"
+        description={
+          pendingRevoke
+            ? `Permanently revoke the Ed25519 signing key for ${pendingRevoke.name}? New offers cannot be signed and existing checks will flag key revocation.`
+            : ""
+        }
+        confirmLabel="Revoke key"
+        busy={pendingRevoke !== null && busyKey === `key:${pendingRevoke.id}`}
+        onConfirm={() => {
+          if (pendingRevoke) {
+            void revokeCompanyKey(pendingRevoke.id, pendingRevoke.name);
+          }
+        }}
+        onCancel={() => setPendingRevoke(null)}
+      />
     </Page>
   );
 }

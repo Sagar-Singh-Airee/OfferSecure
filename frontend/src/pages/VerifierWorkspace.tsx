@@ -1,31 +1,23 @@
-import { FormEvent, useState } from "react";
 import { fraudApi, type BlacklistMatch } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
 import { Alert, Page, StatusBadge } from "../components/Ui";
-import { useAsyncAction } from "../hooks/useAsyncAction";
+import { useSenderLookup } from "../hooks/useWorkspaceQueries";
 
 /**
  * Restricted verifier workspace returning confirmed blacklist status and decision dates without exposing narratives.
  */
 export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
-  const [identifier, setIdentifier] = useState("");
-  const [matches, setMatches] = useState<BlacklistMatch[] | null>(null);
-  const { busyKey, failure, run } = useAsyncAction();
-  const busy = busyKey === "lookup";
-
-  async function lookup(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    await run(
-      "lookup",
-      ({ signal }) => fraudApi.lookupVerifierBlacklist(token, identifier, signal),
-      {
-        fallback: "Could not complete the restricted lookup.",
-        onSuccess: (result) => {
-          setMatches(result.matches);
-        },
-      },
-    );
-  }
+  const {
+    identifier,
+    setIdentifier,
+    data: matches,
+    busy,
+    failure,
+    submitLookup: lookup,
+  } = useSenderLookup<BlacklistMatch[]>(
+    "Could not complete the restricted lookup.",
+    async (id, signal) => (await fraudApi.lookupVerifierBlacklist(token, id, signal)).matches,
+  );
 
   return (
     <Page

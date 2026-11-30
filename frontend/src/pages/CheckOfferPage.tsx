@@ -41,11 +41,13 @@ function DocumentPicker({
         accept="application/pdf,image/png,image/jpeg"
         onChange={(event) => onChange(event.target.files?.[0] ?? null)}
       />
-      {file && (
-        <small className="eyebrow dropzone-ready">
-          Ready: {file.name} ({Math.max(1, Math.round(file.size / 1024))} KB)
-        </small>
-      )}
+      <span aria-live="polite">
+        {file && (
+          <small className="eyebrow dropzone-ready">
+            Ready: {file.name} ({Math.max(1, Math.round(file.size / 1024))} KB)
+          </small>
+        )}
+      </span>
     </label>
   );
 }

@@ -61,15 +61,22 @@ function GoogleSsoSection({
 function PasswordField({
   registering,
   password,
+  invalid,
+  errorId,
   onChange,
 }: {
   registering: boolean;
   password: string;
+  invalid: boolean;
+  errorId?: string;
   onChange: (next: string) => void;
 }): JSX.Element {
   const [showPassword, setShowPassword] = useState(false);
   const strengthId = useId();
   const strength = useMemo(() => passwordStrength(password), [password]);
+  const describedBy = [registering ? strengthId : null, invalid ? errorId : null]
+    .filter(Boolean)
+    .join(" ") || undefined;
 
   return (
     <div className="auth-field">
@@ -89,7 +96,8 @@ function PasswordField({
         id="password"
         type={showPassword ? "text" : "password"}
         autoComplete={registering ? "new-password" : "current-password"}
-        aria-describedby={registering ? strengthId : undefined}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         placeholder={
           registering
             ? `Create a ${MIN_PASSWORD_LENGTH}+ character passphrase`
@@ -142,6 +150,53 @@ function DemoAccountsHelper({ onSelect }: { onSelect: (email: string) => void })
   );
 }
 
+function AuthModeTabs({
+  registering,
+  signInTabRef,
+  registerTabRef,
+  onKeyDown,
+  onSelectMode,
+}: {
+  registering: boolean;
+  signInTabRef: React.RefObject<HTMLButtonElement>;
+  registerTabRef: React.RefObject<HTMLButtonElement>;
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  onSelectMode: (registering: boolean) => void;
+}): JSX.Element {
+  return (
+    <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+      <button
+        ref={signInTabRef}
+        id="tab-signin"
+        type="button"
+        role="tab"
+        aria-selected={!registering}
+        aria-controls="auth-tabpanel"
+        tabIndex={!registering ? 0 : -1}
+        className={`auth-tab ${!registering ? "is-active" : ""}`}
+        onKeyDown={onKeyDown}
+        onClick={() => onSelectMode(false)}
+      >
+        Sign in
+      </button>
+      <button
+        ref={registerTabRef}
+        id="tab-register"
+        type="button"
+        role="tab"
+        aria-selected={registering}
+        aria-controls="auth-tabpanel"
+        tabIndex={registering ? 0 : -1}
+        className={`auth-tab ${registering ? "is-active" : ""}`}
+        onKeyDown={onKeyDown}
+        onClick={() => onSelectMode(true)}
+      >
+        Create account
+      </button>
+    </div>
+  );
+}
+
 /**
  * Authentication entry page supporting credential sign-in, self-registration,
  * keyboard-accessible mode tabs, passphrase strength feedback, and optional Firebase SSO.
@@ -155,6 +210,7 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
   const [password, setPassword] = useState("");
   const { busyKey, failure, clearMessages, run } = useAsyncAction();
   const busy = busyKey !== null;
+  const authErrorId = useId();
   const signInTabRef = useRef<HTMLButtonElement>(null);
   const registerTabRef = useRef<HTMLButtonElement>(null);
 
@@ -234,6 +290,8 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
   }
 
   const submitIdleLabel = registering ? "Create secure workspace" : "Sign in to workspace";
+  const hasFailure = Boolean(failure);
+  const errorTargetId = hasFailure ? authErrorId : undefined;
 
   return (
     <div className="auth-shell">
@@ -254,36 +312,13 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
 
       <main className="auth-center" id="main-content" tabIndex={-1}>
         <section className="auth-card" aria-labelledby="auth-heading">
-          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
-            <button
-              ref={signInTabRef}
-              id="tab-signin"
-              type="button"
-              role="tab"
-              aria-selected={!registering}
-              aria-controls="auth-tabpanel"
-              tabIndex={!registering ? 0 : -1}
-              className={`auth-tab ${!registering ? "is-active" : ""}`}
-              onKeyDown={handleTabKeyDown}
-              onClick={() => switchMode(false)}
-            >
-              Sign in
-            </button>
-            <button
-              ref={registerTabRef}
-              id="tab-register"
-              type="button"
-              role="tab"
-              aria-selected={registering}
-              aria-controls="auth-tabpanel"
-              tabIndex={registering ? 0 : -1}
-              className={`auth-tab ${registering ? "is-active" : ""}`}
-              onKeyDown={handleTabKeyDown}
-              onClick={() => switchMode(true)}
-            >
-              Create account
-            </button>
-          </div>
+          <AuthModeTabs
+            registering={registering}
+            signInTabRef={signInTabRef}
+            registerTabRef={registerTabRef}
+            onKeyDown={handleTabKeyDown}
+            onSelectMode={switchMode}
+          />
 
           <div
             id="auth-tabpanel"
@@ -326,6 +361,8 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
                   id="email"
                   type="email"
                   autoComplete="email"
+                  aria-invalid={hasFailure || undefined}
+                  aria-describedby={errorTargetId}
                   placeholder="you@company.com"
                   required
                   value={email}
@@ -336,6 +373,8 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
               <PasswordField
                 registering={registering}
                 password={password}
+                invalid={hasFailure}
+                errorId={errorTargetId}
                 onChange={setPassword}
               />
 
@@ -344,7 +383,11 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
               </button>
             </form>
 
-            {failure && <Alert message={failure} variant="error" />}
+            {failure && (
+              <div id={authErrorId}>
+                <Alert message={failure} variant="error" />
+              </div>
+            )}
           </div>
 
           <DemoAccountsHelper onSelect={fillDemoAccount} />

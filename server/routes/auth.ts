@@ -26,6 +26,26 @@ import {
   uuidSchema,
 } from "../validation.js";
 
+function sendAccessTokenSession(
+  req: Request,
+  res: Response,
+  session: { accessToken: string; refreshToken: string },
+  settings: AppSettings,
+): void {
+  setRefreshCookie(req, res, session.refreshToken, settings);
+  res.json({ access_token: session.accessToken, token_type: "bearer" });
+}
+
+function rotateCookieSession(req: Request, res: Response, settings: AppSettings, appStore: AppStore) {
+  assertSameOrigin(req, settings);
+  const refreshToken = req.cookies?.refresh_token as string | undefined;
+  const rotated = rotateRefreshToken(refreshToken, settings, appStore);
+  if (!rotated) {
+    clearRefreshCookie(req, res, settings);
+  }
+  return rotated;
+}
+
 /**
  * Registers authentication, session lifecycle, registration, and health endpoints.
  */
@@ -55,8 +75,7 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
       }
       const { email, password } = result.data;
       const session = await authenticateWithPassword(email, password, dummyHashPromise, settings, appStore);
-      setRefreshCookie(req, res, session.refreshToken, settings);
-      res.json({ access_token: session.accessToken, token_type: "bearer" });
+      sendAccessTokenSession(req, res, session, settings);
     } catch (err) {
       next(err);
     }
@@ -66,19 +85,15 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
     try {
       const { id_token: idToken } = parseWithSchema(firebaseExchangeSchema, req.body ?? {});
       const session = await exchangeFirebaseToken(idToken, settings, appStore);
-      setRefreshCookie(req, res, session.refreshToken, settings);
-      res.json({ access_token: session.accessToken, token_type: "bearer" });
+      sendAccessTokenSession(req, res, session, settings);
     } catch (err) {
       next(err);
     }
   });
 
   router.get("/auth/session", (req: Request, res: Response) => {
-    assertSameOrigin(req, settings);
-    const refreshToken = req.cookies?.refresh_token as string | undefined;
-    const rotated = rotateRefreshToken(refreshToken, settings, appStore);
+    const rotated = rotateCookieSession(req, res, settings, appStore);
     if (!rotated) {
-      clearRefreshCookie(req, res, settings);
       res.json({ authenticated: false });
       return;
     }
@@ -92,15 +107,11 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
   });
 
   router.post("/auth/refresh", (req: Request, res: Response) => {
-    assertSameOrigin(req, settings);
-    const refreshToken = req.cookies?.refresh_token as string | undefined;
-    const rotated = rotateRefreshToken(refreshToken, settings, appStore);
+    const rotated = rotateCookieSession(req, res, settings, appStore);
     if (!rotated) {
-      clearRefreshCookie(req, res, settings);
       throw new DomainError(401, "Authentication required", "Your session has expired. Sign in again.");
     }
-    setRefreshCookie(req, res, rotated.refreshToken, settings);
-    res.json({ access_token: rotated.accessToken, token_type: "bearer" });
+    sendAccessTokenSession(req, res, rotated, settings);
   });
 
   router.post("/auth/logout", (req: Request, res: Response) => {

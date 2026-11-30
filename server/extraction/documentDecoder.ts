@@ -44,10 +44,10 @@ function hasForbiddenPdfName(sourceText: string): boolean {
   return false;
 }
 
-function containsForbiddenPdfFeatures(content: Buffer): boolean {
-  if (hasForbiddenPdfName(content.toString("latin1"))) {
-    return true;
-  }
+function forEachPdfStream(
+  content: Buffer,
+  visitor: (rawStream: Buffer, dictWindow: string) => boolean | void,
+): boolean {
   const streamKeyword = Buffer.from("stream");
   const endStreamKeyword = Buffer.from("endstream");
   let cursor = 0;
@@ -61,19 +61,23 @@ function containsForbiddenPdfFeatures(content: Buffer): boolean {
       continue;
     }
     const dictWindow = content.subarray(Math.max(0, sIdx - 256), sIdx).toString("latin1");
-    if (dictWindow.includes("/FlateDecode")) {
-      const decoded = decodePdfStreamText(
-        content.subarray(slice.dataStart, slice.dataEnd),
-        dictWindow,
-        MAX_PDF_INFLATE_BYTES,
-      );
-      if (decoded.usedFlate && hasForbiddenPdfName(decoded.text)) {
-        return true;
-      }
+    if (visitor(content.subarray(slice.dataStart, slice.dataEnd), dictWindow) === true) {
+      return true;
     }
     cursor = slice.nextCursor;
   }
   return false;
+}
+
+function containsForbiddenPdfFeatures(content: Buffer): boolean {
+  if (hasForbiddenPdfName(content.toString("latin1"))) {
+    return true;
+  }
+  return forEachPdfStream(content, (rawStream, dictWindow) => {
+    if (!dictWindow.includes("/FlateDecode")) return false;
+    const decoded = decodePdfStreamText(rawStream, dictWindow, MAX_PDF_INFLATE_BYTES);
+    return decoded.usedFlate && hasForbiddenPdfName(decoded.text);
+  });
 }
 
 /**
@@ -245,30 +249,11 @@ function extractPdfText(content: Buffer): ExtractedDocument {
   const extractedLines: string[] = [];
   let usedFlate = false;
 
-  const streamKeyword = Buffer.from("stream");
-  const endStreamKeyword = Buffer.from("endstream");
-  let cursor = 0;
-
-  while (cursor < content.length) {
-    const sIdx = content.indexOf(streamKeyword, cursor);
-    if (sIdx === -1) break;
-    const slice = resolvePdfStreamSlice(content, sIdx, streamKeyword.length, endStreamKeyword);
-    if (!slice) {
-      if (content.indexOf(endStreamKeyword, sIdx + streamKeyword.length) === -1) break;
-      cursor = sIdx + streamKeyword.length;
-      continue;
-    }
-
-    const dictWindow = content.subarray(Math.max(0, sIdx - 256), sIdx).toString("latin1");
-    const decoded = decodePdfStreamText(
-      content.subarray(slice.dataStart, slice.dataEnd),
-      dictWindow,
-      MAX_PDF_INFLATE_BYTES,
-    );
+  forEachPdfStream(content, (rawStream, dictWindow) => {
+    const decoded = decodePdfStreamText(rawStream, dictWindow, MAX_PDF_INFLATE_BYTES);
     usedFlate = usedFlate || decoded.usedFlate;
     extractedLines.push(...extractPdfOperators(decoded.text));
-    cursor = slice.nextCursor;
-  }
+  });
 
   const rawUtf8 = content.toString("utf8");
   const combined = Array.from(new Set([...extractedLines, ...extractPdfOperators(rawUtf8)]))

@@ -7,7 +7,7 @@ import {
   MIN_VIEW_CAP,
   MS_PER_DAY,
 } from "../../../shared/constants";
-import { offersApi, sharesApi, type ShareFieldName, type ShareMode } from "../api";
+import { sharesApi, type ShareFieldName, type ShareMode } from "../api";
 import { ShareHistoryPanel } from "../components/passport/ShareHistoryPanel";
 import {
   clampInt,
@@ -16,6 +16,7 @@ import {
 } from "../components/passport/passportFields";
 import { Alert, CopyButton, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { useOffersQuery } from "../hooks/useWorkspaceQueries";
 import { toErrorMessage } from "../utils/format";
 
 /**
@@ -24,10 +25,7 @@ import { toErrorMessage } from "../utils/format";
  */
 export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
-  const offers = useQuery({
-    queryKey: ["offers"],
-    queryFn: ({ signal }) => offersApi.list(token, undefined, signal),
-  });
+  const offers = useOffersQuery(token);
   const shares = useQuery({
     queryKey: ["shares"],
     queryFn: ({ signal }) => sharesApi.list(token, signal),

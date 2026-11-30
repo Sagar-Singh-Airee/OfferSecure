@@ -91,6 +91,7 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
       appStore,
     );
     const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_");
+    res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
     res.send(pdfBytes);
@@ -100,6 +101,8 @@ export function createIssuerRouter(settings: AppSettings, appStore: AppStore): e
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
     const svg = buildOfferQrArtifact(user, offerId, requestOrigin(req, settings), appStore);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'none'; sandbox");
     res.setHeader("Content-Type", "image/svg+xml");
     res.send(svg);
   });
