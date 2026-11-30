@@ -74,8 +74,10 @@ describe("OCR adapter and runtime configuration", () => {
 
     delete process.env.OFFERSECURE_DATA_FILE;
     process.env.ENV = "demo";
-    process.env.VERCEL = "1";
-    const vercelSettings = getSettings();
-    expect(vercelSettings.dataFilePath).toBe(path.join(os.tmpdir(), "offersecure-store.json"));
+    expect(getSettings().dataFilePath).toBe(path.resolve(process.cwd(), ".data", "offersecure-store.json"));
+
+    const customDataFile = path.join(os.tmpdir(), "offersecure-custom.json");
+    process.env.OFFERSECURE_DATA_FILE = customDataFile;
+    expect(getSettings().dataFilePath).toBe(customDataFile);
   });
 });

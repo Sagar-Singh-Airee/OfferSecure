@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import { UPLOAD_MAX_BYTES } from "../shared/constants.js";
 import { SERVER_DEFAULTS } from "./constants.js";
@@ -133,12 +132,7 @@ function resolveMasterKeyConfig(isProdStrict: boolean): {
 }
 
 function resolveDataFilePath(): string {
-  if (process.env.OFFERSECURE_DATA_FILE) {
-    return process.env.OFFERSECURE_DATA_FILE;
-  }
-  return process.env.VERCEL
-    ? path.join(os.tmpdir(), "offersecure-store.json")
-    : path.resolve(process.cwd(), ".data", "offersecure-store.json");
+  return process.env.OFFERSECURE_DATA_FILE || path.resolve(process.cwd(), ".data", "offersecure-store.json");
 }
 
 function parseCorsOrigins(raw: string | undefined): string[] {
