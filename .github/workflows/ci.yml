@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+env:
+  SONAR_ENABLED: ${{ vars.SONAR_HOST_URL != '' && secrets.SONAR_TOKEN != '' }}
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -21,7 +24,7 @@ jobs:
       - run: npm run build
       - run: npm audit --omit=dev
       - name: SonarQube Scan
-        if: ${{ vars.SONAR_HOST_URL != '' && secrets.SONAR_TOKEN != '' }}
+        if: ${{ env.SONAR_ENABLED == 'true' }}
         uses: SonarSource/sonarqube-scan-action@v5
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
