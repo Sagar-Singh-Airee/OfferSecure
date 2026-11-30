@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import zlib from "node:zlib";
+import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
 import { createExpressApp } from "../app.js";
 import { getSettings } from "../config.js";
@@ -54,7 +56,7 @@ describe("Security hardening regressions", () => {
     }
   });
 
-  it("verifies Firebase ID tokens via POST body and fails closed when exp is missing or expired", async () => {
+  it("verifies Firebase ID tokens cryptographically with RS256 certs and enforces iss, aud, exp, iat, auth_time, and kid", async () => {
     const settings = {
       ...getSettings(),
       dataFilePath: ":memory:",
@@ -62,58 +64,114 @@ describe("Security hardening regressions", () => {
       firebaseProjectId: "offersecure-prod",
     };
     const store = new AppStore(":memory:");
-
-    const missingExpFetch = vi.fn(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      expect(init?.method).toBe("POST");
-      expect(String(init?.body)).toContain("id_token=");
-      return new Response(
-        JSON.stringify({
-          sub: "fb-user-1",
-          email: "candidate@example.test",
-          email_verified: true,
-          aud: "offersecure-prod",
-          iss: "https://securetoken.google.com/offersecure-prod",
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const otherPair = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
 
-    await expect(
-      exchangeFirebaseToken("x".repeat(120), settings, store, missingExpFetch),
-    ).rejects.toMatchObject({ status: 401 });
-    expect(missingExpFetch).toHaveBeenCalledTimes(1);
+    const certsFetch = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+      expect(String(url)).toBe(
+        "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+      );
+      return new Response(JSON.stringify({ "kid-1": publicKey }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=3600" },
+      });
+    });
 
-    const expiredFetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          sub: "fb-user-1",
-          email: "candidate@example.test",
-          email_verified: true,
-          aud: "offersecure-prod",
-          iss: "https://securetoken.google.com/offersecure-prod",
-          exp: Math.floor(Date.now() / 1000) - 60,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    await expect(
-      exchangeFirebaseToken("x".repeat(120), settings, store, expiredFetch),
-    ).rejects.toMatchObject({ status: 401 });
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseClaims = {
+      sub: "fb-user-1",
+      email: "candidate@example.test",
+      email_verified: true,
+      aud: "offersecure-prod",
+      iss: "https://securetoken.google.com/offersecure-prod",
+      iat: nowSec - 30,
+      auth_time: nowSec - 60,
+      exp: nowSec + 3600,
+    };
 
-    const validFetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          sub: "fb-user-1",
-          email: "candidate@example.test",
-          email_verified: true,
-          aud: "offersecure-prod",
-          iss: "https://securetoken.google.com/offersecure-prod",
-          exp: Math.floor(Date.now() / 1000) + 3600,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+    // Forged signature signed by a different private key must be rejected
+    const forgedToken = jwt.sign(baseClaims, otherPair.privateKey, {
+      algorithm: "RS256",
+      keyid: "kid-1",
+    });
+    await expect(exchangeFirebaseToken(forgedToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Non-RS256 algorithm (HS256) must be rejected before key lookup
+    const hs256Token = jwt.sign(baseClaims, "symmetric-secret", {
+      algorithm: "HS256",
+      keyid: "kid-1",
+    });
+    await expect(exchangeFirebaseToken(hs256Token, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Unknown kid must be rejected
+    const unknownKidToken = jwt.sign(baseClaims, privateKey, {
+      algorithm: "RS256",
+      keyid: "kid-unknown",
+    });
+    await expect(exchangeFirebaseToken(unknownKidToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Missing exp claim must be rejected
+    const missingExpToken = jwt.sign(
+      {
+        sub: baseClaims.sub,
+        email: baseClaims.email,
+        email_verified: true,
+        aud: baseClaims.aud,
+        iss: baseClaims.iss,
+        iat: baseClaims.iat,
+      },
+      privateKey,
+      { algorithm: "RS256", keyid: "kid-1" },
     );
-    const outcome = await exchangeFirebaseToken("x".repeat(120), settings, store, validFetch);
+    await expect(exchangeFirebaseToken(missingExpToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Expired exp claim must be rejected
+    const expiredToken = jwt.sign({ ...baseClaims, exp: nowSec - 120 }, privateKey, {
+      algorithm: "RS256",
+      keyid: "kid-1",
+    });
+    await expect(exchangeFirebaseToken(expiredToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Future iat claim must be rejected
+    const futureIatToken = jwt.sign({ ...baseClaims, iat: nowSec + 600 }, privateKey, {
+      algorithm: "RS256",
+      keyid: "kid-1",
+    });
+    await expect(exchangeFirebaseToken(futureIatToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Wrong issuer must be rejected
+    const wrongIssToken = jwt.sign(
+      { ...baseClaims, iss: "https://accounts.google.com" },
+      privateKey,
+      { algorithm: "RS256", keyid: "kid-1" },
+    );
+    await expect(exchangeFirebaseToken(wrongIssToken, settings, store, certsFetch)).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Valid signed Firebase ID token succeeds and links user
+    const validToken = jwt.sign(baseClaims, privateKey, { algorithm: "RS256", keyid: "kid-1" });
+    const outcome = await exchangeFirebaseToken(validToken, settings, store, certsFetch);
     expect(outcome.user.email).toBe("candidate@example.test");
     expect(outcome.accessToken.length).toBeGreaterThan(20);
   });

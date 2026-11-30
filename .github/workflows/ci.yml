@@ -20,7 +20,7 @@ jobs:
       - run: npm run lint
       - run: npm run check:deadcode
       - run: npm run check:duplication
-      - run: npm test
+      - run: npm run test:coverage
       - run: npm run build
       - run: npm audit --omit=dev
       - name: SonarQube Scan

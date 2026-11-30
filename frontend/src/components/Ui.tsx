@@ -334,7 +334,11 @@ function collectFocusableElements(container: HTMLElement | null): HTMLElement[] 
 
 function handleModalTabTrap(event: KeyboardEvent, container: HTMLElement | null): void {
   const focusables = collectFocusableElements(container);
-  if (focusables.length === 0) return;
+  if (focusables.length === 0) {
+    event.preventDefault();
+    container?.focus();
+    return;
+  }
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   const active = document.activeElement;
@@ -350,7 +354,8 @@ function handleModalTabTrap(event: KeyboardEvent, container: HTMLElement | null)
 }
 
 /**
- * Accessible confirmation modal dialog with Escape dismissal, Tab focus trapping, and focus restoration.
+ * Accessible confirmation modal dialog with Escape dismissal, Tab focus trapping
+ * (including while busy with disabled buttons), and focus restoration.
  */
 export function ConfirmModal({
   open,
@@ -381,7 +386,25 @@ export function ConfirmModal({
     if (!open) return;
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    cancelBtnRef.current?.focus();
+    return () => {
+      if (previousFocusRef.current?.isConnected) {
+        previousFocusRef.current.focus();
+      }
+      previousFocusRef.current = null;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (busy || !cancelBtnRef.current) {
+      dialogRef.current?.focus();
+    } else if (!dialogRef.current?.contains(document.activeElement)) {
+      cancelBtnRef.current.focus();
+    }
+  }, [open, busy]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape" && !busy) {
         onCancel();
@@ -390,13 +413,7 @@ export function ConfirmModal({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      if (previousFocusRef.current?.isConnected) {
-        previousFocusRef.current.focus();
-      }
-      previousFocusRef.current = null;
-    };
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, busy, onCancel]);
 
   if (!open) {
@@ -418,6 +435,8 @@ export function ConfirmModal({
         className="modal-dialog"
         role="dialog"
         aria-modal="true"
+        aria-busy={busy || undefined}
+        tabIndex={-1}
         aria-labelledby={titleId}
         aria-describedby={descId}
       >

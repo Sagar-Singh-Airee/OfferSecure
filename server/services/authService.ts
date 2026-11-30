@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import jwt from "jsonwebtoken";
 import { MS_PER_DAY, MS_PER_MINUTE } from "../../shared/constants.js";
 import type { AppSettings } from "../config.js";
 import {
@@ -43,13 +44,143 @@ export interface SessionOutcome {
   user: User;
 }
 
-interface FirebaseTokenClaims {
-  sub?: string;
-  email?: string;
-  email_verified?: string | boolean;
-  aud?: string;
-  iss?: string;
-  exp?: string | number;
+interface FirebaseTokenClaims extends jwt.JwtPayload {
+  email?: unknown;
+  email_verified?: unknown;
+  auth_time?: unknown;
+}
+
+const FIREBASE_CERTS_URL =
+  "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+const FIREBASE_CLOCK_SKEW_SECONDS = 5;
+
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+
+function parseCacheMaxAgeMs(cacheControl: string | null): number {
+  const match = cacheControl?.match(/max-age=(\d+)/i);
+  const seconds = match ? Number(match[1]) : 3600;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 3_600_000;
+}
+
+async function fetchFirebaseCerts(
+  fetchImpl: typeof fetch,
+  forceRefresh = false,
+): Promise<Record<string, string>> {
+  const useCache = fetchImpl === fetch;
+  if (useCache && !forceRefresh && cachedFirebaseCerts && cachedFirebaseCerts.expiresAtMs > Date.now()) {
+    return cachedFirebaseCerts.certs;
+  }
+
+  const resp = await fetchImpl(FIREBASE_CERTS_URL, {
+    signal: AbortSignal.timeout(FIREBASE_VERIFY_TIMEOUT_MS),
+  });
+  if (!resp.ok) {
+    throw new DomainError(401, "Authentication failed", "Firebase verification certificates unavailable.");
+  }
+  const certs = (await resp.json()) as Record<string, unknown>;
+  const normalized: Record<string, string> = {};
+  for (const [kid, pem] of Object.entries(certs)) {
+    if (typeof pem === "string" && pem.trim().length > 0) {
+      normalized[kid] = pem;
+    }
+  }
+  if (useCache) {
+    cachedFirebaseCerts = {
+      certs: normalized,
+      expiresAtMs: Date.now() + parseCacheMaxAgeMs(resp.headers.get("cache-control")),
+    };
+  }
+  return normalized;
+}
+
+function isPastUnixTimestamp(value: unknown, nowSeconds: number): boolean {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value <= nowSeconds + FIREBASE_CLOCK_SKEW_SECONDS
+  );
+}
+
+function hasValidFirebaseTimestamps(claims: FirebaseTokenClaims): boolean {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const expValid =
+    typeof claims.exp === "number" &&
+    Number.isFinite(claims.exp) &&
+    claims.exp > nowSeconds - FIREBASE_CLOCK_SKEW_SECONDS;
+  const authTimeValid =
+    claims.auth_time === undefined || isPastUnixTimestamp(claims.auth_time, nowSeconds);
+  return expValid && isPastUnixTimestamp(claims.iat, nowSeconds) && authTimeValid;
+}
+
+function assertValidFirebaseClaims(
+  claims: FirebaseTokenClaims,
+  projectId: string,
+): { sub: string; email: string } {
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  const subValid =
+    typeof claims.sub === "string" && claims.sub.trim().length > 0 && claims.sub.length <= 128;
+  const emailVerified = claims.email_verified === true || claims.email_verified === "true";
+  const emailValid = typeof claims.email === "string" && claims.email.trim().length > 0;
+
+  if (
+    !hasValidFirebaseTimestamps(claims) ||
+    claims.aud !== projectId ||
+    claims.iss !== expectedIssuer ||
+    !subValid ||
+    !emailValid ||
+    !emailVerified
+  ) {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
+  }
+
+  return { sub: claims.sub as string, email: (claims.email as string).trim().toLowerCase() };
+}
+
+async function resolveSigningCert(
+  kid: string,
+  fetchImpl: typeof fetch,
+): Promise<string> {
+  let certs = await fetchFirebaseCerts(fetchImpl, false);
+  if (!certs[kid] && fetchImpl === fetch) {
+    certs = await fetchFirebaseCerts(fetchImpl, true);
+  }
+  const cert = certs[kid];
+  if (!cert) {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token signing key not recognized.");
+  }
+  return cert;
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string,
+  projectId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ sub: string; email: string }> {
+  const decoded = jwt.decode(idToken, { complete: true });
+  const alg = decoded?.header?.alg;
+  const kid = decoded?.header?.kid;
+  if (alg !== "RS256" || typeof kid !== "string" || kid.trim().length === 0) {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token header is invalid.");
+  }
+
+  const certPem = await resolveSigningCert(kid, fetchImpl);
+  let verified: jwt.JwtPayload;
+  try {
+    const raw = jwt.verify(idToken, certPem, {
+      algorithms: ["RS256"],
+      audience: projectId,
+      issuer: `https://securetoken.google.com/${projectId}`,
+      clockTolerance: FIREBASE_CLOCK_SKEW_SECONDS,
+    });
+    if (typeof raw === "string") {
+      throw new Error("Invalid payload type");
+    }
+    verified = raw;
+  } catch {
+    throw new DomainError(401, "Authentication failed", "Firebase ID token signature or claims invalid.");
+  }
+
+  return assertValidFirebaseClaims(verified as FirebaseTokenClaims, projectId);
 }
 
 function revokeActiveRefreshSessions(userId: string, now: Date, appStore: AppStore): void {
@@ -76,38 +207,6 @@ function recordFailedLoginAttempt(user: User, now: Date, appStore: AppStore): vo
     });
   }
   appStore.saveUser(user);
-}
-
-async function verifyFirebaseIdToken(
-  idToken: string,
-  projectId: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<{ sub: string; email: string }> {
-  const resp = await fetchImpl("https://oauth2.googleapis.com/tokeninfo", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ id_token: idToken }).toString(),
-    signal: AbortSignal.timeout(FIREBASE_VERIFY_TIMEOUT_MS),
-  });
-  if (!resp.ok) {
-    throw new DomainError(401, "Authentication failed", "Firebase ID token could not be verified.");
-  }
-
-  const claims = (await resp.json()) as FirebaseTokenClaims;
-  const expSeconds = claims.exp !== undefined ? Number(claims.exp) : NaN;
-  const emailVerified = claims.email_verified === true || claims.email_verified === "true";
-  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
-  const issuerValid =
-    claims.iss === expectedIssuer ||
-    claims.iss === "https://accounts.google.com" ||
-    claims.iss === "accounts.google.com";
-  const expired = !Number.isFinite(expSeconds) || expSeconds * 1000 <= Date.now();
-
-  if (!claims.sub || !claims.email || !emailVerified || !issuerValid || claims.aud !== projectId || expired) {
-    throw new DomainError(401, "Authentication failed", "Firebase ID token audience or claims mismatch.");
-  }
-
-  return { sub: claims.sub, email: claims.email.trim().toLowerCase() };
 }
 
 async function findOrCreateFirebaseUser(

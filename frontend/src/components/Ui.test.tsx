@@ -141,4 +141,51 @@ describe("Ui components", () => {
     rerender(<ModalHarness open={false} />);
     expect(document.activeElement).toBe(opener);
   });
+
+  it("keeps keyboard focus trapped inside ConfirmModal when all buttons are disabled during busy state", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    function BusyHarness({ open, busy }: { open: boolean; busy: boolean }): JSX.Element {
+      return (
+        <div>
+          <button type="button">Opener trigger</button>
+          <button type="button">Behind modal target</button>
+          <ConfirmModal
+            open={open}
+            busy={busy}
+            title="Revoke signing key?"
+            description="Operation in progress."
+            confirmLabel="Yes, revoke"
+            onConfirm={onConfirm}
+            onCancel={onCancel}
+          />
+        </div>
+      );
+    }
+
+    const { rerender } = render(<BusyHarness open={false} busy={false} />);
+    const opener = screen.getByRole("button", { name: "Opener trigger" });
+    opener.focus();
+
+    rerender(<BusyHarness open={true} busy={false} />);
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    rerender(<BusyHarness open={true} busy={true} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-busy")).toBe("true");
+    expect(document.activeElement).toBe(dialog);
+
+    await user.tab();
+    expect(document.activeElement).toBe(dialog);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(dialog);
+    await user.keyboard("{Escape}");
+    expect(onCancel).not.toHaveBeenCalled();
+
+    rerender(<BusyHarness open={false} busy={false} />);
+    expect(document.activeElement).toBe(opener);
+  });
 });

@@ -11,7 +11,8 @@
     "check:types": "tsc --noEmit -p frontend/tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "check:deadcode": "knip --config knip.json",
     "check:duplication": "jscpd --config .jscpd.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",
@@ -38,6 +39,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "@vitest/coverage-v8": "3.2.7",
     "axe-core": "^4.14.1",
     "eslint": "^9.16.0",
     "eslint-plugin-jsx-a11y": "^6.10.2",
