@@ -63,7 +63,8 @@ export function resolveCookieSecure(req: Request, settings: AppSettings): boolea
 }
 
 /**
- * Sets an HttpOnly refresh token cookie scoped strictly to /auth endpoints.
+ * Sets an HttpOnly refresh token cookie scoped strictly to /auth endpoints,
+ * adding Partitioned (CHIPS) on HTTPS so cross-site preview sandboxes remain isolated.
  */
 export function setRefreshCookie(req: Request, res: Response, refreshToken: string, settings: AppSettings): void {
   const secure = resolveCookieSecure(req, settings);
@@ -71,6 +72,7 @@ export function setRefreshCookie(req: Request, res: Response, refreshToken: stri
     httpOnly: true,
     secure,
     sameSite: secure ? "none" : "lax",
+    partitioned: secure,
     maxAge: settings.refreshTokenDays * 86_400 * 1000,
     path: "/auth",
   });
@@ -86,6 +88,7 @@ export function clearRefreshCookie(req: Request, res: Response, settings: AppSet
     httpOnly: true,
     secure,
     sameSite: secure ? "none" : "lax",
+    partitioned: secure,
   });
 }
 
@@ -276,11 +279,15 @@ export function getIssuedOfferForArtifact(
  * Computes the effective request origin from sanitized forwarded protocol and host headers.
  */
 export function requestOrigin(req: Request): string {
-  const forwarded = typeof req.headers["x-forwarded-proto"] === "string"
+  const forwardedProto = typeof req.headers["x-forwarded-proto"] === "string"
     ? req.headers["x-forwarded-proto"].split(",")[0]?.trim().toLowerCase()
     : "";
-  const proto = forwarded === "https" || forwarded === "http" ? forwarded : req.protocol || "http";
-  const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+  const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "http";
+  const forwardedHost = typeof req.headers["x-forwarded-host"] === "string"
+    ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+    : "";
+  const headerHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+  const rawHost = forwardedHost || headerHost;
   const host = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : "localhost:3000";
   return `${proto}://${host}`;
 }

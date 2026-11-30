@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { api, getSessionHint, setSessionHint, type User } from "./api";
+import {
+  api,
+  getSessionHint,
+  registerSessionLifecycle,
+  setSessionHint,
+  type User,
+} from "./api";
 import { ErrorBoundary } from "./components/Ui";
 import { WorkspaceShell } from "./components/WorkspaceShell";
 import { AccountSettings } from "./pages/AccountSettings";
@@ -104,8 +110,32 @@ function AuthenticatedApp({
   );
 }
 
+/**
+ * Manages authenticated session state, silent refresh lifecycle registration,
+ * and role-based route dispatch across workspace and public views.
+ */
 export function RootApp(): JSX.Element {
   const [session, setSession] = useState<{ token: string; user: User } | null>(null);
+
+  const handleSignIn = useCallback((token: string, user: User): void => {
+    setSessionHint(true);
+    setSession({ token, user });
+  }, []);
+
+  const handleSignOut = useCallback((): void => {
+    setSessionHint(false);
+    setSession(null);
+  }, []);
+
+  useEffect(() => {
+    registerSessionLifecycle({
+      onRefreshed: (accessToken) => {
+        setSession((current) => (current ? { ...current, token: accessToken } : current));
+      },
+      onExpired: handleSignOut,
+    });
+    return () => registerSessionLifecycle(null);
+  }, [handleSignOut]);
 
   useEffect(() => {
     if (!getSessionHint()) {
@@ -126,16 +156,6 @@ export function RootApp(): JSX.Element {
       active = false;
     };
   }, []);
-
-  function handleSignIn(token: string, user: User): void {
-    setSessionHint(true);
-    setSession({ token, user });
-  }
-
-  function handleSignOut(): void {
-    setSessionHint(false);
-    setSession(null);
-  }
 
   if (session) {
     return (
@@ -158,6 +178,9 @@ export function RootApp(): JSX.Element {
 
 const queryClient = new QueryClient();
 
+/**
+ * Top-level application root providing error boundary, React Query cache, and client-side routing.
+ */
 export function App(): JSX.Element {
   return (
     <ErrorBoundary>

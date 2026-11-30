@@ -28,7 +28,8 @@ function DocumentPicker({
       onDrop={(event) => {
         event.preventDefault();
         setDragging(false);
-        onChange(event.dataTransfer.files.item(0));
+        const dropped = event.dataTransfer.files.item(0);
+        if (dropped) onChange(dropped);
       }}
     >
       <strong>{copy.upload.choose}</strong>
@@ -131,13 +132,22 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
   const isDuplicate =
     duplicateSignal && (duplicateSignal.evidence === "exact" || duplicateSignal.evidence === "near");
 
+  function selectFile(next: File | null): void {
+    setFile(next);
+    setAssessment(null);
+    setSignals([]);
+    setOfferId("");
+    setAiText("");
+    clearMessages();
+  }
+
   return (
     <Page title={copy.upload.title} subtitle={copy.upload.subtitle} eyebrow="Offer Integrity">
       <div className="grid grid--asymmetric">
         <section className="panel panel--elevated">
           <h2>Document ingestion</h2>
           <p className="muted">{copy.upload.instruction}</p>
-          <DocumentPicker file={file} onChange={setFile} />
+          <DocumentPicker file={file} onChange={selectFile} />
           <div className="row-actions">
             <button type="button" disabled={busy || !file} onClick={() => void assess()}>
               {busy ? copy.upload.checking : copy.upload.submit}

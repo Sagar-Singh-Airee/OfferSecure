@@ -4,6 +4,10 @@ import { api } from "../api";
 import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
 import { formatMinor } from "../utils/format";
 
+/**
+ * Public consented Pay Passport viewer displaying only candidate-authorized fields
+ * (exact, ±10% masked range, or hidden) until expiry, view-cap exhaustion, or revocation.
+ */
 export function PublicSharePage(): JSX.Element {
   useDocumentTitle("Pay Passport Record");
   const { token = "" } = useParams();

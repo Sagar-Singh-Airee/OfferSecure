@@ -1,3 +1,5 @@
+import { DomainError } from "./domain.js";
+
 function pdfEscape(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
@@ -74,24 +76,52 @@ export function renderOfferPdf(params: {
   return Buffer.concat(chunks);
 }
 
-// --- ISO/IEC 18004 Byte-Mode QR Encoder (ECC Level M, Versions 1..6) ---
+// --- ISO/IEC 18004 Byte-Mode QR Encoder (ECC Level M, Versions 1..9) ---
+
+interface QrGroupSpec {
+  blocks: number;
+  dataCodewords: number;
+}
 
 interface QrVersionSpec {
   version: number;
   size: number;
   dataCodewords: number;
   eccPerBlock: number;
-  blocks: number;
+  groups: readonly QrGroupSpec[];
   alignCenters: number[];
 }
 
 const QR_VERSIONS_M: QrVersionSpec[] = [
-  { version: 1, size: 21, dataCodewords: 16, eccPerBlock: 10, blocks: 1, alignCenters: [] },
-  { version: 2, size: 25, dataCodewords: 28, eccPerBlock: 16, blocks: 1, alignCenters: [6, 18] },
-  { version: 3, size: 29, dataCodewords: 44, eccPerBlock: 26, blocks: 1, alignCenters: [6, 22] },
-  { version: 4, size: 33, dataCodewords: 64, eccPerBlock: 18, blocks: 2, alignCenters: [6, 26] },
-  { version: 5, size: 37, dataCodewords: 86, eccPerBlock: 24, blocks: 2, alignCenters: [6, 30] },
-  { version: 6, size: 41, dataCodewords: 108, eccPerBlock: 16, blocks: 4, alignCenters: [6, 34] },
+  { version: 1, size: 21, dataCodewords: 16, eccPerBlock: 10, groups: [{ blocks: 1, dataCodewords: 16 }], alignCenters: [] },
+  { version: 2, size: 25, dataCodewords: 28, eccPerBlock: 16, groups: [{ blocks: 1, dataCodewords: 28 }], alignCenters: [6, 18] },
+  { version: 3, size: 29, dataCodewords: 44, eccPerBlock: 26, groups: [{ blocks: 1, dataCodewords: 44 }], alignCenters: [6, 22] },
+  { version: 4, size: 33, dataCodewords: 64, eccPerBlock: 18, groups: [{ blocks: 2, dataCodewords: 32 }], alignCenters: [6, 26] },
+  { version: 5, size: 37, dataCodewords: 86, eccPerBlock: 24, groups: [{ blocks: 2, dataCodewords: 43 }], alignCenters: [6, 30] },
+  { version: 6, size: 41, dataCodewords: 108, eccPerBlock: 16, groups: [{ blocks: 4, dataCodewords: 27 }], alignCenters: [6, 34] },
+  { version: 7, size: 45, dataCodewords: 124, eccPerBlock: 18, groups: [{ blocks: 4, dataCodewords: 31 }], alignCenters: [6, 22, 38] },
+  {
+    version: 8,
+    size: 49,
+    dataCodewords: 154,
+    eccPerBlock: 22,
+    groups: [
+      { blocks: 2, dataCodewords: 38 },
+      { blocks: 2, dataCodewords: 39 },
+    ],
+    alignCenters: [6, 24, 42],
+  },
+  {
+    version: 9,
+    size: 53,
+    dataCodewords: 182,
+    eccPerBlock: 22,
+    groups: [
+      { blocks: 3, dataCodewords: 36 },
+      { blocks: 2, dataCodewords: 37 },
+    ],
+    alignCenters: [6, 26, 46],
+  },
 ];
 
 const GF_EXP = new Uint8Array(512);
@@ -173,26 +203,32 @@ function encodeQrPayload(bytes: Uint8Array, spec: QrVersionSpec): Uint8Array {
     data[i] = padBytes[p % 2];
   }
 
-  // Split into equal RS blocks (all M versions 1..6 have uniform block sizes)
-  const blockLen = spec.dataCodewords / spec.blocks;
+  // Partition into ISO 18004 Reed-Solomon groups/blocks and interleave data before ECC.
   const dataBlocks: Uint8Array[] = [];
   const eccBlocks: Uint8Array[] = [];
-  for (let b = 0; b < spec.blocks; b += 1) {
-    const slice = data.subarray(b * blockLen, (b + 1) * blockLen);
-    dataBlocks.push(slice);
-    eccBlocks.push(reedSolomonEcc(slice, spec.eccPerBlock));
+  let cursor = 0;
+  for (const group of spec.groups) {
+    for (let b = 0; b < group.blocks; b += 1) {
+      const slice = data.subarray(cursor, cursor + group.dataCodewords);
+      cursor += group.dataCodewords;
+      dataBlocks.push(slice);
+      eccBlocks.push(reedSolomonEcc(slice, spec.eccPerBlock));
+    }
   }
 
-  const interleaved = new Uint8Array(spec.dataCodewords + spec.blocks * spec.eccPerBlock);
+  const maxBlockDataLen = Math.max(...dataBlocks.map((b) => b.length));
+  const interleaved = new Uint8Array(spec.dataCodewords + dataBlocks.length * spec.eccPerBlock);
   let outIdx = 0;
-  for (let i = 0; i < blockLen; i += 1) {
-    for (let b = 0; b < spec.blocks; b += 1) {
-      interleaved[outIdx++] = dataBlocks[b][i];
+  for (let i = 0; i < maxBlockDataLen; i += 1) {
+    for (const block of dataBlocks) {
+      if (i < block.length) {
+        interleaved[outIdx++] = block[i];
+      }
     }
   }
   for (let i = 0; i < spec.eccPerBlock; i += 1) {
-    for (let b = 0; b < spec.blocks; b += 1) {
-      interleaved[outIdx++] = eccBlocks[b][i];
+    for (const ecc of eccBlocks) {
+      interleaved[outIdx++] = ecc[i];
     }
   }
   return interleaved;
@@ -244,6 +280,24 @@ function placeAlignmentPattern(isFunc: boolean[][], base: boolean[][], size: num
   }
 }
 
+function placeVersionInfo(isFunc: boolean[][], base: boolean[][], version: number, size: number): void {
+  if (version < 7) return;
+  let rem = version << 12;
+  for (let i = 17; i >= 12; i -= 1) {
+    if ((rem >>> i) & 1) {
+      rem ^= 0x1f25 << (i - 12);
+    }
+  }
+  const versionBits = (version << 12) | rem;
+  for (let idx = 0; idx < 18; idx += 1) {
+    const dark = Boolean((versionBits >>> idx) & 1);
+    const a = Math.floor(idx / 3);
+    const b = size - 11 + (idx % 3);
+    setQrModule(isFunc, base, size, a, b, dark);
+    setQrModule(isFunc, base, size, b, a, dark);
+  }
+}
+
 function placeFunctionModules(isFunc: boolean[][], base: boolean[][], spec: QrVersionSpec): void {
   const { size } = spec;
   placeFinderPattern(isFunc, base, size, 0, 0);
@@ -275,6 +329,8 @@ function placeFunctionModules(isFunc: boolean[][], base: boolean[][], spec: QrVe
     isFunc[size - 1 - i][8] = true;
   }
   setQrModule(isFunc, base, size, size - 8, 8, true);
+  // Versions >= 7 reserve two 6x3 BCH(18,6) version information regions near opposite finders.
+  placeVersionInfo(isFunc, base, spec.version, size);
 }
 
 function placeDataBits(isFunc: boolean[][], base: boolean[][], size: number, codewords: Uint8Array): void {
@@ -387,10 +443,11 @@ function computePenaltyScore(grid: boolean[][]): number {
 
 function buildQrMatrix(verifyUrl: string): boolean[][] {
   const rawBytes = Buffer.from(verifyUrl, "utf8");
-  const spec =
-    QR_VERSIONS_M.find((v) => v.dataCodewords - 2 >= rawBytes.length) ??
-    QR_VERSIONS_M[QR_VERSIONS_M.length - 1];
-  const codewords = encodeQrPayload(rawBytes.subarray(0, spec.dataCodewords - 2), spec);
+  const spec = QR_VERSIONS_M.find((v) => v.dataCodewords - 2 >= rawBytes.length);
+  if (!spec) {
+    throw new DomainError(422, "URL too long for QR", "Verification URL exceeds maximum QR byte capacity (180 bytes).");
+  }
+  const codewords = encodeQrPayload(rawBytes, spec);
 
   const size = spec.size;
   const isFunc: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
@@ -413,8 +470,8 @@ function buildQrMatrix(verifyUrl: string): boolean[][] {
 }
 
 /**
- * Generates an ISO/IEC 18004 (Byte mode, ECC Level M) scannable QR code SVG
- * encoding the offer's public verification URL.
+ * Generates an ISO/IEC 18004 (Byte mode, ECC Level M, Versions 1–9) scannable QR code SVG
+ * encoding the offer's public verification URL without truncation.
  */
 export function renderVerificationQrSvg(verifyUrl: string, publicId: string): string {
   const modules = buildQrMatrix(verifyUrl);

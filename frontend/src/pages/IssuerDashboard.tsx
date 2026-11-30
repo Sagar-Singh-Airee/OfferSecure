@@ -240,10 +240,13 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
             </div>
             <button
               type="submit"
-              disabled={busyKey === "issue" || !company || company.key_revoked}
+              disabled={busyKey === "issue" || !company || company.key_revoked || !company.domain_verified}
             >
               {busyKey === "issue" ? "Signing…" : "Sign & issue offer"}
             </button>
+            {company && !company.domain_verified && !company.key_revoked && (
+              <p className="muted">Verify your company domain via DNS TXT above before signing offers.</p>
+            )}
           </form>
 
           {verifyUrl && (

@@ -166,6 +166,10 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
           },
         );
         setNotice(`Updated user ${updated.id.slice(0, 8)} to ${updated.role}.`);
+        setRoleDrafts((prev) => {
+          const { [userId]: _removed, ...rest } = prev;
+          return rest;
+        });
         await cache.invalidateQueries({ queryKey: ["admin-users"] });
       },
       { fallback: "Could not update user role." },

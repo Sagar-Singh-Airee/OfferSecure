@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
@@ -203,7 +203,12 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
   const { offerId = "" } = useParams();
   const cache = useQueryClient();
   const [aiText, setAiText] = useState<{ summary: string; disclaimer: string } | null>(null);
-  const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
+  const { busyKey, notice, failure, setNotice, clearMessages, run } = useAsyncAction();
+
+  useEffect(() => {
+    setAiText(null);
+    clearMessages();
+  }, [offerId, clearMessages]);
 
   const detail = useQuery({
     queryKey: ["offer-detail", offerId],

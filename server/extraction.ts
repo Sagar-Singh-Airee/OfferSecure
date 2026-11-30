@@ -104,6 +104,7 @@ export function validateUpload(content: Buffer, maxBytes: number): { content: Bu
     if (
       content.includes(Buffer.from("/JavaScript")) ||
       content.includes(Buffer.from("/JS")) ||
+      content.includes(Buffer.from("/Launch")) ||
       content.includes(Buffer.from("/Encrypt"))
     ) {
       throw new DomainError(422, "Invalid upload", "Active or encrypted PDFs are not accepted.");
@@ -419,15 +420,39 @@ const DATE_VALUE_GROUP = "([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\\s+[A-Za-z]{3,9
 const PAYMENT_SCAM_RE =
   /\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b/i;
 
+const FREE_EMAIL_DOMAINS = new Set([
+  "gmail.com",
+  "yahoo.com",
+  "outlook.com",
+  "hotmail.com",
+  "yahoo.in",
+  "icloud.com",
+  "protonmail.com",
+  "rediffmail.com",
+]);
+
+function selectSenderEmailDomain(text: string): string | null {
+  const labeledMatch = /^(?:from|sender|contact|hr|recruiter|issued\s+by)\s*[:-]\s*[^\n]*?@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/im.exec(text);
+  if (labeledMatch?.[1]) {
+    return labeledMatch[1].toLowerCase();
+  }
+  const domains = Array.from(text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g))
+    .map((m) => m[1]?.toLowerCase())
+    .filter((d): d is string => Boolean(d));
+  if (domains.length === 0) return null;
+  // Prefer a corporate domain when a letter lists both the candidate's personal email and company HR contact.
+  return domains.find((d) => !FREE_EMAIL_DOMAINS.has(d)) ?? domains[0];
+}
+
 /**
  * Parses structured recruitment offer attributes (employer, candidate, role, compensation,
  * dates, equity, sender domain, and upfront-fee scam indicators) from extracted text.
  */
 export function parsedFields(text: string): Record<string, unknown> {
   const { salary, bonusMinor, joiningBonusMinor } = extractCompensationFields(text);
-  const emailMatch = /[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/.exec(text);
+  const emailDomain = selectSenderEmailDomain(text);
   const explicitEmployer = extractLineField(text, /^(?:employer|company|organization)\s*[:-]\s*(.+)$/im);
-  const domainRoot = emailMatch?.[1]?.split(".")[0];
+  const domainRoot = emailDomain?.split(".")[0];
   const employer = explicitEmployer ?? (domainRoot ? domainRoot.charAt(0).toUpperCase() + domainRoot.slice(1) : null);
 
   const candidateName =
@@ -443,7 +468,7 @@ export function parsedFields(text: string): Record<string, unknown> {
     currency: salary.currency,
     confidence: salary.confidence,
     unparseable_reason: salary.reason,
-    email_domain: emailMatch ? emailMatch[1].toLowerCase() : null,
+    email_domain: emailDomain,
     payment_language: PAYMENT_SCAM_RE.test(text),
     employer,
     candidate_name: candidateName,
@@ -456,7 +481,7 @@ export function parsedFields(text: string): Record<string, unknown> {
       baseMinor: salary.minor_units,
       employer,
       designation,
-      hasSenderEmail: Boolean(emailMatch),
+      hasSenderEmail: Boolean(emailDomain),
     }),
   };
   if (bonusMinor !== null) result.bonus_minor = bonusMinor;

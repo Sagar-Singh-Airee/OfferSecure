@@ -36,6 +36,17 @@ export function AccountSettings({
     );
   }
 
+  async function logoutAndSignOut(): Promise<void> {
+    await run(
+      "logout",
+      async () => {
+        await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+        onSignOut();
+      },
+      { fallback: "Could not complete sign out." },
+    );
+  }
+
   return (
     <Page
       title="Account & sessions"
@@ -66,8 +77,13 @@ export function AccountSettings({
             </div>
           </dl>
           <div className="action-row">
-            <button className="secondary" type="button" onClick={onSignOut}>
-              Sign out of this browser
+            <button
+              className="secondary"
+              type="button"
+              disabled={busyKey === "logout"}
+              onClick={() => void logoutAndSignOut()}
+            >
+              {busyKey === "logout" ? "Signing out…" : "Sign out of this browser"}
             </button>
           </div>
         </section>

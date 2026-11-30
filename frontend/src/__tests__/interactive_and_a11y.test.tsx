@@ -597,6 +597,15 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
                 risk_score: 0,
                 created_at: new Date().toISOString(),
               },
+              {
+                id: "off-revoked",
+                filename: "revoked-offer.pdf",
+                public_id: "pub-rev",
+                state: "REVOKED",
+                trust_level: "GREEN",
+                risk_score: 0,
+                created_at: new Date().toISOString(),
+              },
             ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -643,7 +652,9 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     );
 
     await waitFor(() => expect(screen.getByText("bank@lender.test")).toBeTruthy());
-    await user.selectOptions(screen.getByLabelText("Source offer"), "off-1");
+    const sourceSelect = screen.getByLabelText("Source offer") as HTMLSelectElement;
+    expect(Array.from(sourceSelect.options).map((o) => o.value)).toEqual(["", "off-1"]);
+    await user.selectOptions(sourceSelect, "off-1");
     await user.type(screen.getByLabelText("Recipient organization or email"), "talent@nimbus.test");
     await user.selectOptions(screen.getByLabelText("Equity / ESOP"), "EXACT");
     await user.selectOptions(screen.getByLabelText("Pay frequency"), "HIDDEN");
@@ -664,9 +675,9 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     expect(fetchMock.mock.calls.some(([u, i]) => String(u).endsWith("/shares/sh-1") && i?.method === "DELETE")).toBe(true);
   });
 
-  it("enforces valid lifecycle transitions and aria-pressed queue state in ModeratorDashboard, plus session revocation in AccountSettings", async () => {
+  it("enforces valid lifecycle transitions and aria-pressed queue state in ModeratorDashboard, plus session revocation and logout in AccountSettings", async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.endsWith("/moderation/reports")) {
         return new Response(
@@ -676,7 +687,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
               {
                 id: "rep-11111111",
                 category: "advance fee scam",
-                status: "SUBMITTED",
+                status: "REPORTED",
                 evidence_verified: false,
                 evidence_hash: "abcdef123456",
                 created_at: new Date().toISOString(),
@@ -691,7 +702,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
           JSON.stringify({
             id: "rep-11111111",
             category: "advance fee scam",
-            status: "SUBMITTED",
+            status: "REPORTED",
             narrative: "Requested upfront deposit.",
             evidence: "UPI payment screenshot",
             evidence_hash: "abcdef123456",
@@ -724,6 +735,9 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
       if (url.endsWith("/me/sessions/sess-1234567890") && init?.method === "DELETE") {
         return new Response(null, { status: 204 });
       }
+      if (url.endsWith("/auth/logout") && init?.method === "POST") {
+        return new Response(null, { status: 204 });
+      }
       return new Response("{}", { status: 200 });
     });
 
@@ -739,7 +753,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     expect(queueBtn.getAttribute("aria-pressed")).toBe("true");
     await waitFor(() => expect(screen.getByText("UPI payment screenshot")).toBeTruthy());
 
-    // Only legal SUBMITTED -> UNDER_REVIEW target is selectable
+    // Only legal REPORTED -> UNDER_REVIEW target is selectable
     const selectEl = screen.getByLabelText("Next lifecycle state") as HTMLSelectElement;
     expect(Array.from(selectEl.options).map((o) => o.value)).toEqual(["UNDER_REVIEW"]);
 
@@ -752,16 +766,21 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     await waitFor(() => expect(screen.getByText(/moved to UNDER_REVIEW/i)).toBeTruthy());
     modView.unmount();
 
-    // AccountSettings session revocation flow
+    // AccountSettings session revocation & full server logout flow
+    const onSignOut = vi.fn();
     const candidate: User = { id: "u1", email: "alice@example.test", role: "CANDIDATE" };
     renderWithQuery(
-      <WorkspaceShell token="tok" user={candidate} signOut={vi.fn()}>
-        <AccountSettings token="tok" user={candidate} onSignOut={vi.fn()} />
+      <WorkspaceShell token="tok" user={candidate} signOut={onSignOut}>
+        <AccountSettings token="tok" user={candidate} onSignOut={onSignOut} />
       </WorkspaceShell>,
     );
     await waitFor(() => expect(screen.getByText(/sess-1234567/i)).toBeTruthy());
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(screen.getByText(/session sess-123 revoked/i)).toBeTruthy());
+
+    await user.click(screen.getByRole("button", { name: "Sign out of this browser" }));
+    await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1));
+    expect(fetchSpy.mock.calls.some(([u, i]) => String(u).endsWith("/auth/logout") && i?.method === "POST")).toBe(true);
   });
 
   it("verifies WCAG 2.1 AA (>= 4.5:1) color contrast across all design system token pairs in styles.css", () => {

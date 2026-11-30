@@ -79,10 +79,10 @@ export function createExpressApp(settings: AppSettings, appStore: AppStore = sto
 
     if (process.env.NODE_ENV === "production") {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-      res.setHeader("X-Frame-Options", "DENY");
+      // Use CSP frame-ancestors instead of X-Frame-Options: DENY so hosted sandbox previews remain embeddable
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
+        "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com",
       );
     }
     next();

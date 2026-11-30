@@ -82,6 +82,7 @@ export class AppStore {
   private pendingWalLines: string[] = [];
   private walChain: Promise<void> = Promise.resolve();
   private walDirReady = false;
+  private walGeneration = 0;
   private verifiedCompaniesCache: ReturnType<AppStore["computeVerifiedCompanies"]> | null = null;
   private blacklistAdvisoriesCache: ReturnType<AppStore["computeBlacklistAdvisories"]> | null = null;
 
@@ -505,15 +506,21 @@ export class AppStore {
   }
 
   /**
-   * Walks the full audit chain from genesis and flags the first mismatched link if tampered.
+   * Walks the full audit chain from genesis and flags the first missing ID or mismatched hash link.
    */
   verifyAuditChain(): { valid: boolean; first_broken_id: number | null; checked: number } {
     let previous = "0".repeat(64);
+    let expectedId = 1;
     for (const event of this.auditEvents) {
-      if (event.prev_hash !== previous || event.row_hash !== this.auditHash(previous, event.payload_json)) {
-        return { valid: false, first_broken_id: event.id, checked: event.id };
+      if (
+        event.id !== expectedId ||
+        event.prev_hash !== previous ||
+        event.row_hash !== this.auditHash(previous, event.payload_json)
+      ) {
+        return { valid: false, first_broken_id: event.id, checked: expectedId };
       }
       previous = event.row_hash;
+      expectedId += 1;
     }
     return { valid: true, first_broken_id: null, checked: this.auditEvents.length };
   }
@@ -523,8 +530,9 @@ export class AppStore {
     this.pendingWalLines.push(`${JSON.stringify(entry)}\n`);
     this.walCount += 1;
     if (this.pendingWalLines.length === 1) {
+      const scheduledGen = this.walGeneration;
       this.walChain = this.walChain
-        .then(() => this.drainPendingWalAsync())
+        .then(() => this.drainPendingWalAsync(scheduledGen))
         .catch((err) => {
           console.error("Failed async WAL append:", err);
         });
@@ -537,18 +545,33 @@ export class AppStore {
     }
   }
 
-  private async drainPendingWalAsync(): Promise<void> {
+  private async drainPendingWalAsync(expectedGeneration = this.walGeneration): Promise<void> {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") {
       this.pendingWalLines = [];
       return;
     }
     while (this.pendingWalLines.length > 0) {
+      // Abort stale pre-compaction drain tasks if compactSnapshotSync already persisted full state.
+      if (expectedGeneration !== this.walGeneration) {
+        return;
+      }
       const batch = this.pendingWalLines.splice(0).join("");
       if (!this.walDirReady) {
         await fs.promises.mkdir(path.dirname(this.dataFilePath), { recursive: true, mode: 0o700 });
+        if (expectedGeneration !== this.walGeneration) {
+          return;
+        }
         this.walDirReady = true;
       }
-      await fs.promises.appendFile(this.walFilePath, batch, { encoding: "utf8", mode: 0o600 });
+      const handle = await fs.promises.open(this.walFilePath, "a", 0o600);
+      try {
+        if (expectedGeneration !== this.walGeneration) {
+          return;
+        }
+        await handle.write(batch, null, "utf8");
+      } finally {
+        await handle.close();
+      }
     }
   }
 
@@ -588,9 +611,12 @@ export class AppStore {
 
   /**
    * Atomically rewrites the full snapshot via temp-file rename and truncates the WAL.
+   * Advances walGeneration before clearing queued lines so in-flight async WAL drains
+   * cannot re-append pre-compaction entries after truncation.
    */
   compactSnapshotSync(): void {
     if (!this.dataFilePath || this.dataFilePath === ":memory:") return;
+    this.walGeneration += 1;
     this.pendingWalLines = [];
     const dir = path.dirname(this.dataFilePath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -608,9 +634,12 @@ export class AppStore {
     const tmpPath = `${this.dataFilePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(snapshot), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmpPath, this.dataFilePath);
+    // Unlink before recreating so any already-in-flight libuv write targets the detached inode
+    // rather than appending stale pre-compaction entries into the fresh WAL file.
     if (fs.existsSync(this.walFilePath)) {
-      fs.writeFileSync(this.walFilePath, "", { encoding: "utf8", mode: 0o600 });
+      fs.rmSync(this.walFilePath, { force: true });
     }
+    fs.writeFileSync(this.walFilePath, "", { encoding: "utf8", mode: 0o600 });
     this.walCount = 0;
   }
 
@@ -643,15 +672,16 @@ export class AppStore {
   }
 
   private hydrateSnapshot(): void {
-    const raw = fs.readFileSync(this.dataFilePath, "utf8");
-    const parsed = JSON.parse(raw) as SerializedSnapshot;
-    for (const u of parsed.users) this.indexUser(hydrateUser(u));
-    for (const s of parsed.refreshSessions) this.indexSession(hydrateSession(s));
-    for (const c of parsed.companies) this.indexCompany(hydrateCompany(c));
-    for (const o of parsed.offers) this.indexOffer(hydrateOffer(o));
-    for (const c of parsed.consents) this.indexConsent(hydrateConsent(c));
-    for (const r of parsed.fraudReports) this.indexFraudReport(hydrateReport(r));
-    this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
+    const raw = fs.readFileSync(this.dataFilePath, "utf8").trim();
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<SerializedSnapshot>;
+    if (Array.isArray(parsed.users)) for (const u of parsed.users) this.indexUser(hydrateUser(u));
+    if (Array.isArray(parsed.refreshSessions)) for (const s of parsed.refreshSessions) this.indexSession(hydrateSession(s));
+    if (Array.isArray(parsed.companies)) for (const c of parsed.companies) this.indexCompany(hydrateCompany(c));
+    if (Array.isArray(parsed.offers)) for (const o of parsed.offers) this.indexOffer(hydrateOffer(o));
+    if (Array.isArray(parsed.consents)) for (const c of parsed.consents) this.indexConsent(hydrateConsent(c));
+    if (Array.isArray(parsed.fraudReports)) for (const r of parsed.fraudReports) this.indexFraudReport(hydrateReport(r));
+    if (Array.isArray(parsed.auditEvents)) this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
   }
 
   private replayWalEntry(entry: WalEntry): void {

@@ -51,6 +51,11 @@ describe("server domain logic", () => {
     const scam = parsedFields("Please pay a refundable deposit of Rs 5000 registration fee.");
     expect(scam.payment_language).toBe(true);
     expect((scam.missing_fields as string[]).length).toBeGreaterThan(0);
+
+    const dualEmailOffer = parsedFields(
+      "Candidate Email: alice.dev@gmail.com\nContact: recruiting@acme.com\nBase Salary: INR 2400000",
+    );
+    expect(dualEmailOffer.email_domain).toBe("acme.com");
   });
 
   it("computes stable SimHash-64 and LSH bands for near-duplicate offers", () => {
@@ -111,6 +116,9 @@ describe("server domain logic", () => {
     const jsPdf = Buffer.from("%PDF-1.4\n/JavaScript (app.alert(1))", "utf8");
     expect(() => validateUpload(jsPdf, 1024 * 1024)).toThrow(DomainError);
 
+    const launchPdf = Buffer.from("%PDF-1.4\n/Launch /Win << /F (cmd.exe) >>", "utf8");
+    expect(() => validateUpload(launchPdf, 1024 * 1024)).toThrow(DomainError);
+
     expect(() => validateUpload(Buffer.from("plain text"), 1024)).toThrow(DomainError);
     expect(safeExtension("../../evil/offer.PDF?x=1")).toBe(".pdf");
     expect(safeExtension("script.exe")).toBe("");
@@ -141,5 +149,17 @@ describe("server domain logic", () => {
     );
     expect(longSvg).toContain("<svg");
     expect(longSvg.length).toBeGreaterThan(svg.length);
+
+    // Long hosted URLs (>106 bytes) upgrade cleanly to QR Versions 7-9 without truncation
+    const cloudRunSvg = renderVerificationQrSvg(
+      "https://ais-dev-mtnmqjqecm6q6c6rrnqit2-1014945885844.asia-southeast1.run.app/verify/off_1234567890abcdef1234567890abcdef_token",
+      "off_cloud",
+    );
+    expect(cloudRunSvg).toContain('viewBox="0 0 ');
+    expect(cloudRunSvg.length).toBeGreaterThan(longSvg.length);
+
+    expect(() =>
+      renderVerificationQrSvg(`https://example.test/verify/${"a".repeat(200)}`, "too_long"),
+    ).toThrow(DomainError);
   });
 });

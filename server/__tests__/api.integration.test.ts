@@ -72,13 +72,25 @@ describe("OfferSecure API end-to-end integration", () => {
       headers: { Cookie: cookie },
     });
     expect(refresh.status).toBe(200);
+    const rotatedCookie = (refresh.headers.get("set-cookie") || "").split(";")[0];
 
-    // Reusing rotated refresh token must fail
+    // Reusing rotated refresh token must fail AND revoke the entire active session family
     const replay = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       headers: { Cookie: cookie },
     });
     expect(replay.status).toBe(401);
+    expect(appStore.auditEvents.some((e) => e.event_type === "auth.refresh_replay_detected")).toBe(true);
+
+    const revokedDescendant = await fetch(`${baseUrl}/auth/refresh`, {
+      method: "POST",
+      headers: { Cookie: rotatedCookie },
+    });
+    expect(revokedDescendant.status).toBe(401);
+
+    // Unauthenticated POST /offers is rejected with 401 before buffering
+    const unauthUpload = await fetch(`${baseUrl}/offers`, { method: "POST" });
+    expect(unauthUpload.status).toBe(401);
   });
 
   it("uploads, detects cross-account duplicates, and shares range-masked Pay Passports with instant revocation", async () => {

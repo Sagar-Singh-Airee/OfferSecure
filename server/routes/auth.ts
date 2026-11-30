@@ -30,8 +30,19 @@ interface RotatedSession {
   user: User;
 }
 
+function revokeActiveRefreshSessions(userId: string, now: Date, appStore: AppStore): void {
+  for (const session of appStore.listRefreshSessionsForUser(userId)) {
+    if (!session.revoked_at) {
+      session.revoked_at = now;
+      appStore.saveSession(session);
+    }
+  }
+}
+
 /**
  * Validates and rotates an HttpOnly refresh token cookie into a fresh session.
+ * Detects replay of already-revoked refresh tokens and revokes the user's active
+ * session family immediately (RFC 9700 refresh-token rotation defense).
  * Returns null only when allowAnonymous is true, allowing browser bootstrap checks
  * on GET /auth/session to avoid noisy 401 console errors on public landing pages.
  */
@@ -56,7 +67,14 @@ function rotateRefreshSession(
 
   const record = appStore.findRefreshByHash(tokenHash(refreshToken));
   const now = new Date();
-  if (!record || record.revoked_at || record.expires_at <= now) {
+  if (record?.revoked_at) {
+    // Replaying a rotated/revoked refresh handle signals potential theft; terminate active sessions.
+    revokeActiveRefreshSessions(record.user_id, now, appStore);
+    appStore.appendAudit(record.user_id, "auth.refresh_replay_detected", { session_id: record.id });
+    clearRefreshCookie(req, res, settings);
+    return rejectOrAnon();
+  }
+  if (!record || record.expires_at <= now) {
     return rejectOrAnon();
   }
   const user = appStore.users.get(record.user_id);
@@ -230,7 +248,8 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
         : await verifyPassword(await dummyHashPromise, password).then(() => false);
 
       if (!user || locked || !passwordOk) {
-        if (user) {
+        // Avoid extending lockouts or flooding audit logs while an account is already locked.
+        if (user && !locked) {
           recordFailedLoginAttempt(user, now, appStore);
         }
         throw new DomainError(401, "Authentication failed", "Invalid email or password.");
@@ -295,6 +314,7 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
       if (record && !record.revoked_at) {
         record.revoked_at = new Date();
         appStore.saveSession(record);
+        appStore.appendAudit(record.user_id, "auth.logout", { session_id: record.id });
       }
     }
     clearRefreshCookie(req, res, settings);
@@ -329,6 +349,7 @@ export function createAuthRouter(settings: AppSettings, appStore: AppStore): exp
     if (row.revoked_at === null) {
       row.revoked_at = new Date();
       appStore.saveSession(row);
+      appStore.appendAudit(user.id, "auth.session_revoked", { session_id: row.id });
     }
     res.status(204).end();
   });

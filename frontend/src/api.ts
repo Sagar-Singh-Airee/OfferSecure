@@ -170,11 +170,65 @@ function errorFor(response: Response, detail?: string): ApiError {
   return error;
 }
 
+type SessionLifecycleCallbacks = {
+  onRefreshed: (accessToken: string) => void;
+  onExpired: () => void;
+};
+
+let lifecycleCallbacks: SessionLifecycleCallbacks | null = null;
+let inflightRefresh: Promise<string | null> | null = null;
+
 /**
- * Performs an authenticated JSON API call against the OfferSecure backend.
+ * Registers callbacks used by the API client to update the in-memory access token
+ * after silent cookie rotation or clear expired sessions cleanly.
  */
-export async function api<T>(path: string, token?: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiUrl}${path}`, {
+export function registerSessionLifecycle(callbacks: SessionLifecycleCallbacks | null): void {
+  lifecycleCallbacks = callbacks;
+}
+
+/**
+ * Performs a single-flight POST /auth/refresh exchange so concurrent 401 responses
+ * share one refresh request instead of tripping refresh-token replay protection.
+ */
+async function refreshAccessToken(): Promise<string | null> {
+  if (!lifecycleCallbacks) {
+    return null;
+  }
+  if (!inflightRefresh) {
+    inflightRefresh = (async () => {
+      try {
+        const res = await fetch(`${apiUrl}/auth/refresh`, {
+          method: "POST",
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) {
+          lifecycleCallbacks?.onExpired();
+          return null;
+        }
+        const body = (await res.json()) as { access_token?: string };
+        if (!body.access_token) {
+          lifecycleCallbacks?.onExpired();
+          return null;
+        }
+        lifecycleCallbacks?.onRefreshed(body.access_token);
+        return body.access_token;
+      } catch {
+        return null;
+      } finally {
+        inflightRefresh = null;
+      }
+    })();
+  }
+  return inflightRefresh;
+}
+
+function shouldAttemptRefresh(path: string, token: string | undefined, status: number): boolean {
+  return Boolean(token) && status === 401 && !path.startsWith("/auth/") && lifecycleCallbacks !== null;
+}
+
+function buildFetchInit(token: string | undefined, init?: RequestInit): RequestInit {
+  return {
     credentials: "include",
     ...init,
     headers: {
@@ -182,7 +236,21 @@ export async function api<T>(path: string, token?: string, init?: RequestInit): 
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
-  });
+  };
+}
+
+/**
+ * Performs an authenticated JSON API call against the OfferSecure backend.
+ * Automatically attempts a single silent refresh-cookie rotation on 401 responses.
+ */
+export async function api<T>(path: string, token?: string, init?: RequestInit): Promise<T> {
+  let response = await fetch(`${apiUrl}${path}`, buildFetchInit(token, init));
+  if (shouldAttemptRefresh(path, token, response.status)) {
+    const refreshedToken = await refreshAccessToken();
+    if (refreshedToken) {
+      response = await fetch(`${apiUrl}${path}`, buildFetchInit(refreshedToken, init));
+    }
+  }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { detail?: string };
     throw errorFor(response, body.detail);
@@ -199,10 +267,19 @@ export async function downloadProtectedFile(
   token: string,
   filename: string,
 ): Promise<void> {
-  const response = await fetch(`${apiUrl}${path}`, {
+  let response = await fetch(`${apiUrl}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
     credentials: "include",
   });
+  if (shouldAttemptRefresh(path, token, response.status)) {
+    const refreshedToken = await refreshAccessToken();
+    if (refreshedToken) {
+      response = await fetch(`${apiUrl}${path}`, {
+        headers: { Authorization: `Bearer ${refreshedToken}` },
+        credentials: "include",
+      });
+    }
+  }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { detail?: string };
     throw errorFor(response, body.detail ?? "Could not download the requested artifact.");

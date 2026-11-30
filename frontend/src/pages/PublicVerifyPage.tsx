@@ -3,6 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
 
+/**
+ * Public unauthenticated verification page confirming whether an Ed25519-signed
+ * offer public ID is ACTIVE, REVOKED, or INVALID without exposing candidate PII.
+ */
 export function PublicVerifyPage(): JSX.Element {
   useDocumentTitle("Issuer Attestation Verification");
   const { publicId = "" } = useParams();

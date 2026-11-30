@@ -19,6 +19,7 @@ export function WorkspaceShell({
 }): JSX.Element {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -34,9 +35,15 @@ export function WorkspaceShell({
   }, [menuOpen]);
 
   async function logout(): Promise<void> {
-    await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
-    signOut();
-    navigate("/");
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+      signOut();
+      navigate("/");
+    } finally {
+      setSigningOut(false);
+    }
   }
 
   const closeMenu = () => setMenuOpen(false);
@@ -116,8 +123,8 @@ export function WorkspaceShell({
               <strong className="account-email">{user.email}</strong>
               <span className="account-meta">{user.role.replace("_", " ")}</span>
             </div>
-            <button className="secondary" type="button" onClick={() => void logout()}>
-              Sign out
+            <button className="secondary" type="button" disabled={signingOut} onClick={() => void logout()}>
+              {signingOut ? "Signing out…" : "Sign out"}
             </button>
           </div>
         </div>

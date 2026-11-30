@@ -12,14 +12,15 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
 
 /**
- * Mirrors server-side report lifecycle state transitions so moderators only pick valid next steps.
+ * Mirrors server-side report lifecycle state transitions (BLACKLIST_TRANSITIONS in server/domain.ts)
+ * so moderators only pick valid next steps.
  */
 const VALID_NEXT_STATES: Record<string, readonly string[]> = {
-  SUBMITTED: ["UNDER_REVIEW"],
+  REPORTED: ["UNDER_REVIEW"],
   UNDER_REVIEW: ["NOTICE_SENT", "DISMISSED"],
   NOTICE_SENT: ["CONFIRMED", "DISMISSED"],
-  CONFIRMED: ["BLACKLISTED", "DISMISSED"],
-  BLACKLISTED: ["REMOVED"],
+  CONFIRMED: ["BLACKLISTED"],
+  BLACKLISTED: ["APPEALED"],
   APPEALED: ["UPHELD", "REMOVED"],
   DISMISSED: [],
   UPHELD: [],

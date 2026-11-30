@@ -1,9 +1,14 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Offer, type Share } from "../api";
 import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
 
 /**
  * Candidate Pay Passport workspace for minting field-scoped, time-bounded, view-capped
@@ -34,18 +39,30 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const { busyKey, notice, failure, setNotice, run } = useAsyncAction();
   const busy = busyKey === "create";
 
+  // Match server eligibility: only active PARSED or VERIFIED non-RED offers can enter a Pay Passport.
   const eligible = useMemo(
-    () => offers.data?.items.filter((offer) => offer.trust_level !== "RED") ?? [],
+    () =>
+      offers.data?.items.filter(
+        (offer) => (offer.state === "VERIFIED" || offer.state === "PARSED") && offer.trust_level !== "RED",
+      ) ?? [],
     [offers.data],
   );
+
+  useEffect(() => {
+    if (offerId && !eligible.some((offer) => offer.id === offerId)) {
+      setOfferId("");
+    }
+  }, [eligible, offerId]);
 
   async function create(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setCreatedToken("");
+    const safeDays = clampInt(expiryDays, 1, 30, 7);
+    const safeCap = clampInt(viewCap, 1, 100, 10);
     await run(
       "create",
       async () => {
-        const expiresAt = new Date(Date.now() + expiryDays * 86400000).toISOString();
+        const expiresAt = new Date(Date.now() + safeDays * 86400000).toISOString();
         const share = await api<{ share_token: string }>("/shares", token, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -61,7 +78,7 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
               { name: "frequency", mode: frequencyMode },
             ],
             expires_at: expiresAt,
-            view_cap: viewCap,
+            view_cap: safeCap,
           }),
         });
         setCreatedToken(share.share_token);
@@ -111,6 +128,11 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
                 </option>
               ))}
             </select>
+            {offers.data && eligible.length === 0 && (
+              <p className="muted">
+                No eligible offers found. <Link to="/">Upload and check an offer</Link> first to share pay details.
+              </p>
+            )}
 
             <label htmlFor="recipient">Recipient organization or email</label>
             <input
@@ -210,7 +232,7 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
                   min={1}
                   max={30}
                   value={expiryDays}
-                  onChange={(event) => setExpiryDays(Number(event.target.value) || 7)}
+                  onChange={(event) => setExpiryDays(clampInt(Number(event.target.value), 1, 30, 7))}
                 />
               </div>
               <div>
@@ -221,7 +243,7 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
                   min={1}
                   max={100}
                   value={viewCap}
-                  onChange={(event) => setViewCap(Number(event.target.value) || 10)}
+                  onChange={(event) => setViewCap(clampInt(Number(event.target.value), 1, 100, 10))}
                 />
               </div>
             </div>

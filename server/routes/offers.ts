@@ -5,8 +5,8 @@ import type { AppSettings } from "../config.js";
 import { encryptEnvelope } from "../crypto.js";
 import { runOptionalOcr } from "../ocr.js";
 import {
-  assess,
   DomainError,
+  assess,
   extractOfferText,
   hammingDistance,
   lshBands,
@@ -16,6 +16,7 @@ import {
   sha256Fingerprint,
   simhash64,
   validateUpload,
+  type Role,
   type Signal,
   type TrustLevel,
 } from "../domain.js";
@@ -262,6 +263,24 @@ async function ingestUploadedOffer(
   return { offer, extractionMethod, ocrStatus: ocr.status };
 }
 
+const preAuthenticatedUsers = new WeakMap<Request, User>();
+
+function requireRolesBeforeUpload(
+  settings: AppSettings,
+  appStore: AppStore,
+  ...roles: Role[]
+): express.RequestHandler {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      const user = requireRoles(req, settings, appStore, ...roles);
+      preAuthenticatedUsers.set(req, user);
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 /**
  * Registers candidate/HR offer upload, extraction, risk scoring, signal inspection, and AI explanation routes.
  */
@@ -271,30 +290,37 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     storage: multer.memoryStorage(),
     limits: { fileSize: settings.uploadMaxBytes + 1 },
   });
+  const authorizeOfferUpload = requireRolesBeforeUpload(settings, appStore, "CANDIDATE", "HR_ADMIN");
 
-  router.post("/offers", upload.single("file"), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
-      if (!req.file) {
-        throw new DomainError(422, "Invalid upload", "No file was uploaded.");
+  // Enforce authentication and role checks before multer buffers up to 5 MB into server memory.
+  router.post(
+    "/offers",
+    authorizeOfferUpload,
+    upload.single("file"),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const user = preAuthenticatedUsers.get(req) ?? requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
+        if (!req.file) {
+          throw new DomainError(422, "Invalid upload", "No file was uploaded.");
+        }
+        const { offer, extractionMethod, ocrStatus } = await ingestUploadedOffer(req.file, user, settings);
+        appStore.addOffer(offer);
+        appStore.appendAudit(user.id, "offer.uploaded", {
+          offer_id: offer.id,
+          fingerprint: offer.fingerprint,
+          extraction_method: extractionMethod,
+          ocr_status: ocrStatus,
+        });
+        res.status(201).json({
+          id: offer.id,
+          state: offer.state,
+          message: "Parsed. Run risk assessment to continue.",
+        });
+      } catch (err) {
+        next(err);
       }
-      const { offer, extractionMethod, ocrStatus } = await ingestUploadedOffer(req.file, user, settings);
-      appStore.addOffer(offer);
-      appStore.appendAudit(user.id, "offer.uploaded", {
-        offer_id: offer.id,
-        fingerprint: offer.fingerprint,
-        extraction_method: extractionMethod,
-        ocr_status: ocrStatus,
-      });
-      res.status(201).json({
-        id: offer.id,
-        state: offer.state,
-        message: "Parsed. Run risk assessment to continue.",
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
+    },
+  );
 
   router.get("/offers", (req: Request, res: Response, next: NextFunction) => {
     const accept = req.headers.accept ?? "";
@@ -387,6 +413,10 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     });
   });
 
+  /**
+   * Generates a plain-language summary strictly from redacted risk signals and scores—
+   * never forwarding raw offer bytes or PII to external model endpoints.
+   */
   router.post("/offers/:offerId/ai-explanation", (req: Request, res: Response) => {
     const user = requireRoles(req, settings, appStore, "CANDIDATE", "HR_ADMIN");
     const offerId = parseWithSchema(uuidSchema, req.params.offerId);
@@ -399,10 +429,13 @@ export function createOffersRouter(settings: AppSettings, appStore: AppStore): e
     const trustLevel: TrustLevel = offer.trust_level;
     const riskScore = offer.risk_score ?? 0;
     const reason = reasons[0] ?? "No material risk signals were recorded.";
+    const modeLabel = settings.aiExplanationsEnabled
+      ? "local deterministic explainer (cloud fallback)"
+      : "local deterministic explainer";
     res.json({
       summary: `This offer is marked ${trustLevel} with a risk score of ${riskScore}/100. Review: ${reason}`,
-      provider: "local deterministic explainer",
-      mode: "local deterministic explainer",
+      provider: modeLabel,
+      mode: modeLabel,
       disclaimer: "AI explanation is assistive only. It cannot verify an offer or make a fraud decision.",
     });
   });

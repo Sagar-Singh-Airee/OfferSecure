@@ -47,7 +47,12 @@ describe("AppStore indexing, audit chain, and atomic persistence", () => {
     store.appendAudit(alice!.id, "offer.verified", { offer_id: "offer-1" });
     expect(store.verifyAuditChain()).toEqual({ valid: true, first_broken_id: null, checked: 2 });
 
-    // Tamper with first audit event
+    // Tamper with audit event sequence ID (simulated row deletion)
+    store.auditEvents[1].id = 3;
+    expect(store.verifyAuditChain()).toEqual({ valid: false, first_broken_id: 3, checked: 2 });
+    store.auditEvents[1].id = 2;
+
+    // Tamper with first audit event payload
     store.auditEvents[0].payload_json = '{"tampered":true}';
     expect(store.verifyAuditChain().valid).toBe(false);
     expect(store.verifyAuditChain().first_broken_id).toBe(1);
@@ -68,6 +73,28 @@ describe("AppStore indexing, audit chain, and atomic persistence", () => {
       expect(s2.findUserByEmail("alice@example.test")?.role).toBe("CANDIDATE");
       expect(s2.findCompanyByDomain("acme.com")?.name).toBe("Acme Corp");
       expect(s2.verifyAuditChain()).toEqual({ valid: true, first_broken_id: null, checked: 1 });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prevents stale pre-compaction async WAL writes after compactSnapshotSync truncates the log", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "offersecure-wal-race-"));
+    const dbFile = path.join(tmpDir, "store.json");
+    try {
+      const settings = getSettings();
+      const s1 = new AppStore(dbFile);
+      await s1.seedDemoData(settings);
+      s1.appendAudit(null, "pre.compact.event", { step: "1" });
+      // Immediately compact synchronously while the async WAL drain is still queued
+      s1.compactSnapshotSync();
+      await s1.flushAsync();
+
+      expect(fs.readFileSync(s1.walFilePath, "utf8")).toBe("");
+      const s2 = new AppStore(dbFile);
+      expect(s2.loadFromDisk()).toBe(true);
+      expect(s2.auditEvents).toHaveLength(1);
+      expect(s2.auditEvents[0].event_type).toBe("pre.compact.event");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
