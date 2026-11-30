@@ -1,7 +1,13 @@
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api";
-import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
+import { issuerApi } from "../api";
+import {
+  Alert,
+  KeyValueList,
+  LoadingSkeleton,
+  StatusBadge,
+  useDocumentTitle,
+} from "../components/Ui";
 
 /**
  * Public unauthenticated verification page confirming whether an Ed25519-signed
@@ -12,19 +18,16 @@ export function PublicVerifyPage(): JSX.Element {
   const { publicId = "" } = useParams();
   const result = useQuery({
     queryKey: ["public", publicId],
-    queryFn: () =>
-      api<{ status: string; company: string; issue_date: string; identity: string }>(
-        `/verify/${publicId}`,
-      ),
+    queryFn: () => issuerApi.verifyPublicOffer(publicId),
     retry: false,
   });
 
-  const badgeClass =
+  const badgeTone =
     result.data?.status === "ACTIVE"
-      ? "badge--green"
+      ? "green"
       : result.data?.status === "REVOKED"
-        ? "badge--red"
-        : "badge--yellow";
+        ? "red"
+        : "yellow";
 
   return (
     <main className="public-page" id="main-content">
@@ -35,22 +38,15 @@ export function PublicVerifyPage(): JSX.Element {
       {result.data && (
         <section className="panel panel--elevated">
           <p>
-            <span className={`badge ${badgeClass}`}>{result.data.status}</span>
+            <StatusBadge tone={badgeTone} label={result.data.status} />
           </p>
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Issuing company</dt>
-              <dd>{result.data.company}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Issue date</dt>
-              <dd>{result.data.issue_date}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Candidate identity</dt>
-              <dd>{result.data.identity}</dd>
-            </div>
-          </dl>
+          <KeyValueList
+            items={[
+              { label: "Issuing company", value: result.data.company },
+              { label: "Issue date", value: result.data.issue_date },
+              { label: "Candidate identity", value: result.data.identity },
+            ]}
+          />
           <p className="muted">
             A valid cryptographic signature proves authentic issuance by the named company, not
             future employer intent.

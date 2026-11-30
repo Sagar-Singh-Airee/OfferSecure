@@ -1,5 +1,13 @@
 import path from "node:path";
 import zlib from "node:zlib";
+import {
+  ALLOWED_UPLOAD_EXTENSIONS,
+  BLOCKED_JSON_KEYS,
+  FREE_EMAIL_DOMAINS,
+  MAX_EXTRACTED_TEXT_CHARS,
+  MAX_PDF_INFLATE_BYTES,
+  MIN_READABLE_EXTRACTION_CHARS,
+} from "./constants.js";
 import { DomainError } from "./domain.js";
 
 export interface ParsedAmount {
@@ -34,8 +42,6 @@ const AMOUNT_RE =
 const PDF_MAGIC = Buffer.from("%PDF-");
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
-const ALLOWED_EXTENSIONS = new Set([".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".webp"]);
-const BLOCKED_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /**
  * Parses a JSON object safely without prototype-pollution risk from untrusted keys.
@@ -126,7 +132,7 @@ export function validateUpload(content: Buffer, maxBytes: number): { content: Bu
 export function safeExtension(filename: string): string {
   const clean = path.basename(filename.replace(/\\/g, "/")).split("?")[0].replace(/\0/g, "");
   const ext = path.extname(clean).toLowerCase();
-  return ALLOWED_EXTENSIONS.has(ext) ? ext : "";
+  return ALLOWED_UPLOAD_EXTENSIONS.has(ext) ? ext : "";
 }
 
 function unescapePdfLiteral(raw: string): string {
@@ -272,8 +278,6 @@ function buildPlainPdfFallback(rawUtf8: string, maxTotalText: number): Extracted
 
 function extractPdfText(content: Buffer): ExtractedDocument {
   // Guard zlib decompression against zip bombs via bounded output size
-  const MAX_INFLATE = 2 * 1024 * 1024;
-  const MAX_TOTAL_TEXT = 512 * 1024;
   const extractedLines: string[] = [];
   let usedFlate = false;
 
@@ -292,7 +296,11 @@ function extractPdfText(content: Buffer): ExtractedDocument {
     }
 
     const dictWindow = content.subarray(Math.max(0, sIdx - 256), sIdx).toString("latin1");
-    const decoded = decodePdfStreamText(content.subarray(slice.dataStart, slice.dataEnd), dictWindow, MAX_INFLATE);
+    const decoded = decodePdfStreamText(
+      content.subarray(slice.dataStart, slice.dataEnd),
+      dictWindow,
+      MAX_PDF_INFLATE_BYTES,
+    );
     usedFlate = usedFlate || decoded.usedFlate;
     extractedLines.push(...extractPdfOperators(decoded.text));
     cursor = slice.nextCursor;
@@ -301,22 +309,23 @@ function extractPdfText(content: Buffer): ExtractedDocument {
   const rawUtf8 = content.toString("utf8");
   const combined = Array.from(new Set([...extractedLines, ...extractPdfOperators(rawUtf8)]))
     .join("\n")
-    .slice(0, MAX_TOTAL_TEXT);
+    .slice(0, MAX_EXTRACTED_TEXT_CHARS);
 
   if (combined.length > 0) {
     const fallbackLines = rawUtf8
       .split(/\r?\n/)
       .filter((line) => !line.startsWith("%") && !/^\d+\s+\d+\s+obj/.test(line) && !line.includes("stream"))
       .join("\n");
-    const finalText = combined.length >= 20 ? combined : `${fallbackLines}\n${combined}`.trim();
+    const finalText =
+      combined.length >= MIN_READABLE_EXTRACTION_CHARS ? combined : `${fallbackLines}\n${combined}`.trim();
     return {
-      text: finalText.slice(0, MAX_TOTAL_TEXT),
+      text: finalText.slice(0, MAX_EXTRACTED_TEXT_CHARS),
       method: usedFlate ? "pdf-flate-operators" : "pdf-text-operators",
       readableLength: finalText.replace(/\s+/g, "").length,
     };
   }
 
-  return buildPlainPdfFallback(rawUtf8, MAX_TOTAL_TEXT);
+  return buildPlainPdfFallback(rawUtf8, MAX_EXTRACTED_TEXT_CHARS);
 }
 
 function extractPngText(content: Buffer): ExtractedDocument {
@@ -419,17 +428,6 @@ function collectMissingFields(params: {
 const DATE_VALUE_GROUP = "([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\\s+[A-Za-z]{3,9}\\s+[0-9]{4})";
 const PAYMENT_SCAM_RE =
   /\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b/i;
-
-const FREE_EMAIL_DOMAINS = new Set([
-  "gmail.com",
-  "yahoo.com",
-  "outlook.com",
-  "hotmail.com",
-  "yahoo.in",
-  "icloud.com",
-  "protonmail.com",
-  "rediffmail.com",
-]);
 
 function selectSenderEmailDomain(text: string): string | null {
   const labeledMatch = /^(?:from|sender|contact|hr|recruiter|issued\s+by)\s*[:-]\s*[^\n]*?@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/im.exec(text);

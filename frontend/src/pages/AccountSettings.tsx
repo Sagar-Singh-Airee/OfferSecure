@@ -1,6 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type SessionInfo, type User } from "../api";
-import { Alert, CopyButton, LoadingSkeleton, Page } from "../components/Ui";
+import { authApi, type User } from "../api";
+import {
+  Alert,
+  CopyButton,
+  EmptyState,
+  KeyValueList,
+  LoadingSkeleton,
+  Page,
+  StatusBadge,
+} from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
 
@@ -21,14 +29,14 @@ export function AccountSettings({
 
   const sessions = useQuery({
     queryKey: ["my-sessions"],
-    queryFn: () => api<{ items: SessionInfo[] }>("/me/sessions", token),
+    queryFn: () => authApi.listSessions(token),
   });
 
   async function revokeSession(sessionId: string): Promise<void> {
     await run(
       sessionId,
       async () => {
-        await api<void>(`/me/sessions/${sessionId}`, token, { method: "DELETE" });
+        await authApi.revokeSession(token, sessionId);
         setNotice(`Session ${sessionId.slice(0, 8)} revoked.`);
         await cache.invalidateQueries({ queryKey: ["my-sessions"] });
       },
@@ -40,7 +48,7 @@ export function AccountSettings({
     await run(
       "logout",
       async () => {
-        await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+        await authApi.logout(token).catch(() => undefined);
         onSignOut();
       },
       { fallback: "Could not complete sign out." },
@@ -59,23 +67,21 @@ export function AccountSettings({
       <div className="grid grid--bento">
         <section className="panel panel--elevated">
           <h2>Workspace identity</h2>
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Email</dt>
-              <dd>{user.email}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Role</dt>
-              <dd>{user.role.replace("_", " ")}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>User ID (UUID)</dt>
-              <dd className="mono-inline">
-                <code>{user.id}</code>
-                <CopyButton value={user.id} label="Copy ID" />
-              </dd>
-            </div>
-          </dl>
+          <KeyValueList
+            items={[
+              { label: "Email", value: user.email },
+              { label: "Role", value: user.role.replace("_", " ") },
+              {
+                label: "User ID (UUID)",
+                value: (
+                  <span className="mono-inline">
+                    <code>{user.id}</code>
+                    <CopyButton value={user.id} label="Copy ID" />
+                  </span>
+                ),
+              },
+            ]}
+          />
           <div className="action-row">
             <button
               className="secondary"
@@ -98,7 +104,7 @@ export function AccountSettings({
             />
           )}
           {sessions.data && sessions.data.items.length === 0 && (
-            <p className="muted">No refresh sessions recorded.</p>
+            <EmptyState message="No refresh sessions recorded." />
           )}
           {sessions.data && sessions.data.items.length > 0 && (
             <div className="stack-list">
@@ -112,9 +118,10 @@ export function AccountSettings({
                     </div>
                   </div>
                   <div className="row-actions">
-                    <span className={`badge ${item.revoked ? "badge--red" : "badge--green"}`}>
-                      {item.revoked ? "Revoked" : "Active"}
-                    </span>
+                    <StatusBadge
+                      tone={item.revoked ? "red" : "green"}
+                      label={item.revoked ? "Revoked" : "Active"}
+                    />
                     {!item.revoked && (
                       <button
                         className="secondary"

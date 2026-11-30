@@ -1,37 +1,32 @@
-# Google Cloud production plan
+# Google Cloud deployment architecture
 
-OfferSecure is deployable as two Cloud Run services: the FastAPI API and the responsive React web client. Deploy the API privately behind an HTTPS load balancer or IAP where feasible; expose only the public verification route through a separately rate-limited edge policy. Cloud Run runs container images as immutable revisions, so build image digests into deployment records. [Cloud Run deployment documentation](https://cloud.google.com/run/docs/deploying)
+OfferSecure is packaged via the root `Dockerfile` as a unified Node.js 22 Cloud Run container serving both the Express API and the pre-built React/Vite frontend bundle on port 3000. Deploy behind an HTTPS Load Balancer or Cloud Armor where feasible, using immutable container image digests in Cloud Build (`cloudbuild.yaml`). [Cloud Run deployment documentation](https://cloud.google.com/run/docs/deploying)
 
-For the constrained demo profile, follow [Firebase setup and budget guardrails](FIREBASE_AND_BUDGET.md). Do not place the stateful API on Cloud Run with SQLite; its filesystem is not a durable database.
+For constrained student/demo budgets, see [Firebase setup and budget guardrails](FIREBASE_AND_BUDGET.md). Do not rely on Cloud Run's ephemeral container filesystem without a persistent volume or database for long-lived production state.
 
-## Required services and identities
+## Recommended Google Cloud services
 
 | Concern | Google Cloud service | Service-account privilege |
 | --- | --- | --- |
-| API/runtime | Cloud Run | Minimal service identity |
-| Relational data | Cloud SQL for PostgreSQL | Cloud SQL Client only |
-| Encrypted documents | Private Cloud Storage bucket | Storage Object User scoped to the bucket |
-| Data key wrapping | Cloud KMS | Encrypt/Decrypt on exactly one KEK |
-| AI explanations | Vertex AI through `google-genai` | Vertex AI User only when AI is enabled |
-| Secrets | Secret Manager | Secret Accessor on individual secrets |
-| Logs/alerts | Cloud Logging / Monitoring | Log Writer, metric writer as needed |
+| App/API runtime | Cloud Run (`Dockerfile`) | Minimal runtime service identity |
+| Secrets | Secret Manager | Secret Accessor (`JWT_SECRET`, `MASTER_KEY`) |
+| Persistent volume / DB | Persistent Cloud Storage volume / Cloud SQL | Scoped storage/SQL client role |
+| Optional AI explanations | Vertex AI (`GOOGLE_CLOUD_PROJECT`) | Vertex AI User only when enabled |
+| Optional OCR | Cloud Vision / Document OCR endpoint | Minimal OCR reader identity |
+| Logs & alerts | Cloud Logging / Monitoring | Log Writer, Metric Writer |
 
-The API has lazy Google adapters in `backend/app/adapters/gcp.py`, so local tests do not need cloud credentials. Install the optional extra in Cloud Build: `pip install '.[gcp]'`. Use Application Default Credentials with a Cloud Run service identity—never a downloaded JSON key in the repository or browser.
+## Encryption & key management design
 
-## Encryption design
+OfferSecure encrypts offer blobs, Pay Passport consent fields, Ed25519 private keys, and fraud evidence envelopes using **AES-256-GCM** bound to per-record Additional Authenticated Data (AAD), with multi-key rotation supported through `MASTER_KEYS` and `MASTER_KEY_ID`. When deploying to Google Cloud, manage `JWT_SECRET` and `MASTER_KEY` / `MASTER_KEYS` in **Secret Manager** and inject them as Cloud Run secret environment variables—never commit key material or JSON credentials into the repository.
 
-Generate a unique local AES-256-GCM data-encryption key (DEK) per protected object, encrypt the object locally, and use Cloud KMS only to wrap that DEK with a centrally managed KEK. Persist ciphertext, wrapped DEK, key version, and algorithm; never persist a plaintext DEK. This follows Google’s Cloud KMS envelope-encryption guidance. [Cloud KMS envelope encryption](https://cloud.google.com/kms/docs/envelope-encryption)
+## AI explanation guardrails
 
-## AI guardrails
+Set `AI_EXPLANATIONS_ENABLED=true` only after reviewing data governance requirements. The explanation route sends **only** deterministic trust level, numeric risk score, and pre-redacted finding strings—never raw offer files, candidate PII, employer contacts, or compensation figures. Output is strictly assistive and cannot mutate offer trust, blacklist state, or consent permissions.
 
-Set `AI_EXPLANATIONS_ENABLED=true` only after a data-protection review. The Vertex adapter sends **only** deterministic risk level, score, and already-safe reason strings. It never sends documents, candidate identity, employer contact details, or compensation values; its output is labelled assistive and cannot alter trust, blacklist, or consent state. Google’s current guidance is to use the Google Gen AI SDK for generative AI rather than the deprecated Vertex generative modules. [Vertex AI SDK guidance](https://cloud.google.com/python/docs/reference/vertexai/latest)
+## Deployment checklist
 
-## Deployment sequence
-
-1. Create a project, regional Artifact Registry repository, Cloud SQL Postgres instance, private bucket, KMS key, and least-privilege Cloud Run service accounts.
-2. Set production secrets through Secret Manager and deploy them as environment variables; set `ENV=production`, `COOKIE_SECURE=true`, `DATABASE_URL` to Cloud SQL, and an exact `CORS_ORIGINS` value.
-3. Apply Alembic migrations before sending traffic. SQLite is only for the local/demo profile and must not be used on Cloud Run’s ephemeral filesystem.
-4. Build the API image, deploy it, then build the web image with `VITE_API_BASE_URL` set to the HTTPS API URL. `cloudbuild.yaml` is a starting build recipe.
-5. Enable Cloud Armor/rate limits, Cloud Audit Logs, alerting, bucket retention policy, database backup/PITR, and vulnerability scanning before any real candidate data is processed.
-
-Cloud Storage uploads should use randomized, private object names and never make a bucket/object public. [Cloud Storage upload guidance](https://cloud.google.com/storage/docs/uploading-objects)
+1. Provision Cloud Run, Artifact Registry, and Secret Manager secrets (`JWT_SECRET`, `MASTER_KEY`).
+2. Configure `ENV=production`, `NODE_ENV=production`, `COOKIE_SECURE=true`, and your exact HTTPS origin in `CORS_ORIGINS`.
+3. Mount persistent storage at `/data` and set `OFFERSECURE_DATA_FILE=/data/offersecure-store.json` (or migrate `AppStore` to Cloud SQL / Firestore for multi-instance horizontal scaling).
+4. Build and deploy via `cloudbuild.yaml`.
+5. Configure Cloud Armor rate limits, Cloud Audit Logs, and secret rotation alerts before onboarding real candidate data.

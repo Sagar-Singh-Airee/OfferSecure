@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import type { CompanyProfile } from "../../api";
-import { Alert, CopyButton, LoadingSkeleton } from "../Ui";
+import { Alert, CopyButton, KeyValueList, LoadingSkeleton, StatusBadge } from "../Ui";
 
 interface CompanyProfilePanelProps {
   company: CompanyProfile | null;
@@ -178,32 +178,34 @@ export function CompanyProfilePanel({
 
       {company && (
         <div className="company-status-grid">
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Company</dt>
-              <dd>{company.name}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Domain</dt>
-              <dd>{company.domain}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Domain Status</dt>
-              <dd>
-                <span className={`badge ${company.domain_verified ? "badge--green" : "badge--yellow"}`}>
-                  {company.domain_verified ? "Verified" : "Pending DNS TXT"}
-                </span>
-              </dd>
-            </div>
-            <div className="kv-item">
-              <dt>Signing Key</dt>
-              <dd>
-                <span className={`badge ${company.key_revoked ? "badge--red" : "badge--green"}`}>
-                  {company.key_revoked ? "Revoked" : `Active Ed25519 (v${company.key_version ?? 1})`}
-                </span>
-              </dd>
-            </div>
-          </dl>
+          <KeyValueList
+            items={[
+              { label: "Company", value: company.name },
+              { label: "Domain", value: company.domain },
+              {
+                label: "Domain Status",
+                value: (
+                  <StatusBadge
+                    tone={company.domain_verified ? "green" : "yellow"}
+                    label={company.domain_verified ? "Verified" : "Pending DNS TXT"}
+                  />
+                ),
+              },
+              {
+                label: "Signing Key",
+                value: (
+                  <StatusBadge
+                    tone={company.key_revoked ? "red" : "green"}
+                    label={
+                      company.key_revoked
+                        ? "Revoked"
+                        : `Active Ed25519 (v${company.key_version ?? 1})`
+                    }
+                  />
+                ),
+              },
+            ]}
+          />
 
           {!company.domain_verified && (
             <CompanyDnsVerificationBox company={company} busy={busy} onVerifyDomain={onVerifyDomain} />

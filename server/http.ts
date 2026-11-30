@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { Request, Response } from "express";
+import { MS_PER_DAY, MS_PER_MINUTE } from "../shared/constants.js";
 import type { AppSettings } from "./config.js";
 import { decodeAccessToken, issueAccessToken, randomToken, tokenHash, verifyEd25519 } from "./crypto.js";
 import { DomainError, safeParseJsonObject, type Role } from "./domain.js";
@@ -15,7 +16,7 @@ export class RollingWindowRateLimiter {
 
   allow(key: string, limit: number): boolean {
     const now = Date.now();
-    const cutoff = now - 60_000;
+    const cutoff = now - MS_PER_MINUTE;
     const timestamps = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
     this.callCount += 1;
     if (this.callCount % 500 === 0) {
@@ -73,7 +74,7 @@ export function setRefreshCookie(req: Request, res: Response, refreshToken: stri
     secure,
     sameSite: secure ? "none" : "lax",
     partitioned: secure,
-    maxAge: settings.refreshTokenDays * 86_400 * 1000,
+    maxAge: settings.refreshTokenDays * MS_PER_DAY,
     path: "/auth",
   });
 }
@@ -107,7 +108,7 @@ export function createSession(
     id,
     user_id: user.id,
     token_hash: tokenHash(refreshToken),
-    expires_at: new Date(now.getTime() + settings.refreshTokenDays * 86_400 * 1000),
+    expires_at: new Date(now.getTime() + settings.refreshTokenDays * MS_PER_DAY),
     revoked_at: null,
     created_at: now,
   });
@@ -247,7 +248,7 @@ export function hasCorroboration(report: FraudReport, appStore: AppStore): boole
  */
 export function noticeElapsed(report: FraudReport, settings: AppSettings): boolean {
   if (!report.notice_sent_at) return false;
-  const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * 86_400 * 1000;
+  const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * MS_PER_DAY;
   return deadline <= Date.now();
 }
 
@@ -326,4 +327,14 @@ export function assertSameOrigin(req: Request, settings: AppSettings): void {
   if (!allowed.has(candidateOrigin)) {
     throw new DomainError(403, "Origin rejected", "Cross-origin cookie request denied.");
   }
+}
+
+/**
+ * Returns true when an incoming GET navigation prefers HTML (for React Router SPA deep links)
+ * rather than JSON API data.
+ */
+export function isHtmlBrowserNavigation(req: Request): boolean {
+  if (req.method !== "GET") return false;
+  const accept = req.headers.accept ?? "";
+  return accept.includes("text/html") && !accept.includes("application/json");
 }

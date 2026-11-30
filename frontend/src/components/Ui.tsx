@@ -1,4 +1,12 @@
-import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { SignalLevel, Trust } from "../api";
 import { copy } from "../copy";
 
@@ -87,28 +95,42 @@ export function Alert({
   );
 }
 
+export type BadgeTone = "green" | "yellow" | "red" | "neutral";
+
+/**
+ * Reusable status badge with consistent contrast-checked semantic tones.
+ */
+export function StatusBadge({
+  tone = "neutral",
+  label,
+  icon,
+}: {
+  tone?: BadgeTone;
+  label: string;
+  icon?: string;
+}): JSX.Element {
+  return (
+    <span className={`badge badge--${tone}`}>
+      {icon && <span aria-hidden="true">{icon}</span>}
+      {icon ? ` ${label}` : label}
+    </span>
+  );
+}
+
 /**
  * Renders an accessible trust classification badge pairing explicit status icons with text labels.
  */
 export function TrustBadge({ value }: { value: Trust | null }): JSX.Element {
   if (!value) {
-    return (
-      <span className="badge badge--neutral">
-        <span aria-hidden="true">○</span> Pending review
-      </span>
-    );
+    return <StatusBadge tone="neutral" icon="○" label="Pending review" />;
   }
-  const data: Record<Trust, [string, string]> = {
-    GREEN: ["✓", "Verified"],
-    YELLOW: ["!", "Needs review"],
-    RED: ["×", "High risk"],
+  const data: Record<Trust, { tone: BadgeTone; icon: string; label: string }> = {
+    GREEN: { tone: "green", icon: "✓", label: "Verified" },
+    YELLOW: { tone: "yellow", icon: "!", label: "Needs review" },
+    RED: { tone: "red", icon: "×", label: "High risk" },
   };
-  const [icon, label] = data[value];
-  return (
-    <span className={`badge badge--${value.toLowerCase()}`}>
-      <span aria-hidden="true">{icon}</span> {label}
-    </span>
-  );
+  const meta = data[value];
+  return <StatusBadge tone={meta.tone} icon={meta.icon} label={meta.label} />;
 }
 
 /**
@@ -180,6 +202,202 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
     <button className="secondary" type="button" onClick={handleCopy}>
       {copied ? "Copied" : label}
     </button>
+  );
+}
+
+/**
+ * Standardized empty-state presentation supporting optional illustration and primary CTA.
+ */
+export function EmptyState({
+  message,
+  illustration,
+  action,
+}: {
+  message: string;
+  illustration?: ReactNode;
+  action?: ReactNode;
+}): JSX.Element {
+  return (
+    <div className="empty-state">
+      {illustration}
+      <p className="muted">{message}</p>
+      {action}
+    </div>
+  );
+}
+
+export interface KeyValueRow {
+  id?: string;
+  label: string;
+  value: ReactNode;
+  mono?: boolean;
+}
+
+/**
+ * Semantic definition list (`dl`) rendering structured label/value pairs cleanly across cards.
+ */
+export function KeyValueList({ items }: { items: readonly KeyValueRow[] }): JSX.Element {
+  return (
+    <dl className="kv-list">
+      {items.map((item) => (
+        <div className="kv-item" key={item.id ?? item.label}>
+          <dt>{item.label}</dt>
+          <dd className={item.mono ? "mono" : undefined}>{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * Three-column summary metrics grid used across vault and governance dashboards.
+ */
+export function StatGrid({
+  items,
+}: {
+  items: ReadonlyArray<{ label: string; value: ReactNode }>;
+}): JSX.Element {
+  return (
+    <div className="stats-row">
+      {items.map((item) => (
+        <div className="stat-card" key={item.label}>
+          <span className="stat-label">{item.label}</span>
+          <strong className="stat-value">{item.value}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Accessible pagination footer for filtered tables and document lists.
+ */
+export function PaginationBar({
+  page,
+  totalPages,
+  totalItems,
+  pageSize,
+  onPageChange,
+  ariaLabel = "Pagination",
+}: {
+  page: number;
+  totalPages: number;
+  totalItems: number;
+  pageSize: number;
+  onPageChange: (nextPage: number) => void;
+  ariaLabel?: string;
+}): JSX.Element | null {
+  if (totalItems <= pageSize) {
+    return null;
+  }
+  const start = page * pageSize + 1;
+  const end = Math.min((page + 1) * pageSize, totalItems);
+  return (
+    <nav className="pagination-bar" aria-label={ariaLabel}>
+      <span className="muted mono">
+        Showing {start}–{end} of {totalItems}
+      </span>
+      <div className="row-actions">
+        <button
+          type="button"
+          className="secondary"
+          disabled={page === 0}
+          onClick={() => onPageChange(Math.max(0, page - 1))}
+        >
+          Previous
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          disabled={page >= totalPages - 1}
+          onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
+        >
+          Next
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+/**
+ * Accessible confirmation modal dialog with Escape-key dismissal and initial focus management.
+ */
+export function ConfirmModal({
+  open,
+  title,
+  description,
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): JSX.Element | null {
+  const titleId = useId();
+  const descId = useId();
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    cancelBtnRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && !busy) {
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, busy, onCancel]);
+
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <button
+        type="button"
+        className="modal-scrim"
+        aria-label="Dismiss confirmation dialog"
+        tabIndex={-1}
+        disabled={busy}
+        onClick={onCancel}
+      />
+      <div
+        className="modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+      >
+        <h2 id={titleId}>{title}</h2>
+        <p id={descId} className="muted">
+          {description}
+        </p>
+        <div className="row-actions">
+          <button
+            ref={cancelBtnRef}
+            className="secondary"
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            {cancelLabel}
+          </button>
+          <button type="button" disabled={busy} onClick={onConfirm}>
+            {busy ? "Working…" : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

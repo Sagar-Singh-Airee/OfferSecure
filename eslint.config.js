@@ -10,7 +10,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["server.ts", "server/**/*.ts", "frontend/src/**/*.{ts,tsx}"],
+    files: ["server.ts", "server/**/*.ts", "shared/**/*.ts", "frontend/src/**/*.{ts,tsx}"],
     rules: {
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
@@ -22,7 +22,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["server.ts", "server/**/*.ts", "frontend/src/**/*.{ts,tsx}"],
+    files: ["server.ts", "server/**/*.ts", "shared/**/*.ts", "frontend/src/**/*.{ts,tsx}"],
     ignores: ["**/__tests__/**", "**/*.test.{ts,tsx}"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "error",
@@ -34,6 +34,7 @@ export default tseslint.config(
     plugins: { "jsx-a11y": jsxA11y },
     rules: {
       ...jsxA11y.configs.recommended.rules,
+      "no-console": ["error", { allow: ["error"] }],
     },
   },
   {

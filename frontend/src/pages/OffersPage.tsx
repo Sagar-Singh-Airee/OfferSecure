@@ -1,14 +1,24 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Assessment, type Offer, type OfferDetail, type Trust } from "../api";
+import { DEFAULT_OFFER_PAGE_SIZE } from "../../../shared/constants";
+import { offersApi, type OfferDetail, type Trust } from "../api";
 import { EmptyVaultIllustration } from "../components/Illustrations";
-import { Alert, LoadingSkeleton, Page, TrustBadge } from "../components/Ui";
+import {
+  Alert,
+  EmptyState,
+  KeyValueList,
+  LoadingSkeleton,
+  Page,
+  PaginationBar,
+  StatGrid,
+  TrustBadge,
+} from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { formatMinor } from "../utils/format";
 
 type FilterKind = "ALL" | Trust;
-const PAGE_SIZE = 10;
+const VAULT_FETCH_LIMIT = 200;
 
 /**
  * Private offer vault with client-side search, trust-level filtering, pagination, and quick inspection.
@@ -17,7 +27,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const data = useQuery({
     queryKey: ["offers"],
-    queryFn: () => api<{ items: Offer[]; total?: number }>("/offers?limit=200", token),
+    queryFn: () => offersApi.list(token, VAULT_FETCH_LIMIT),
   });
   const [selected, setSelected] = useState<OfferDetail | null>(null);
   const { busyKey, failure: detailError, clearMessages, run } = useAsyncAction();
@@ -35,7 +45,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
     await run(
       `inspect:${id}`,
       async () => {
-        const detail = await api<OfferDetail>(`/offers/${id}`, token);
+        const detail = await offersApi.getDetail(token, id);
         setSelected(detail);
       },
       { fallback: "Could not load offer details." },
@@ -46,16 +56,16 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
     await run(
       id,
       async () => {
-        await api<Assessment>(`/offers/${id}/verify`, token, { method: "POST" });
+        await offersApi.verify(token, id);
         await cache.invalidateQueries({ queryKey: ["offers"] });
-        const detail = await api<OfferDetail>(`/offers/${id}`, token);
+        const detail = await offersApi.getDetail(token, id);
         setSelected(detail);
       },
       { fallback: "Could not assess offer." },
     );
   }
 
-  const items = data.data?.items ?? [];
+  const items = useMemo(() => data.data?.items ?? [], [data.data?.items]);
   const verifiedCount = items.filter((o) => o.trust_level === "GREEN").length;
   const flaggedCount = items.filter((o) => o.trust_level === "YELLOW" || o.trust_level === "RED").length;
 
@@ -71,9 +81,12 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
     });
   }, [items, queryText, trustFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / DEFAULT_OFFER_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages - 1);
-  const pageItems = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
+  const pageItems = filtered.slice(
+    currentPage * DEFAULT_OFFER_PAGE_SIZE,
+    (currentPage + 1) * DEFAULT_OFFER_PAGE_SIZE,
+  );
 
   return (
     <Page
@@ -81,20 +94,13 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
       subtitle="Every document you upload or receive from an HR issuer is encrypted at rest and scoped strictly to your account."
       eyebrow="Private History"
     >
-      <div className="stats-row">
-        <div className="stat-card">
-          <span className="stat-label">Stored offers</span>
-          <strong className="stat-value">{data.data ? items.length : "—"}</strong>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Verified green</span>
-          <strong className="stat-value">{data.data ? verifiedCount : "—"}</strong>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Needs review or flagged</span>
-          <strong className="stat-value">{data.data ? flaggedCount : "—"}</strong>
-        </div>
-      </div>
+      <StatGrid
+        items={[
+          { label: "Stored offers", value: data.data ? items.length : "—" },
+          { label: "Verified green", value: data.data ? verifiedCount : "—" },
+          { label: "Needs review or flagged", value: data.data ? flaggedCount : "—" },
+        ]}
+      />
 
       <section className="panel">
         <div className="section-head-row section-head-row--spaced">
@@ -149,15 +155,15 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
         {detailError && <Alert variant="error" message={detailError} />}
 
         {data.data && items.length === 0 && (
-          <div className="empty-state">
-            <EmptyVaultIllustration />
-            <p className="muted">
-              Your vault is empty. Upload an offer document to run fraud and duplicate checks.
-            </p>
-            <Link className="button-primary" to="/">
-              Inspect your first offer
-            </Link>
-          </div>
+          <EmptyState
+            illustration={<EmptyVaultIllustration />}
+            message="Your vault is empty. Upload an offer document to run fraud and duplicate checks."
+            action={
+              <Link className="button-primary" to="/">
+                Inspect your first offer
+              </Link>
+            }
+          />
         )}
 
         {data.data && items.length > 0 && filtered.length === 0 && (
@@ -183,23 +189,20 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
               {selected?.id === offer.id && (
                 <div className="detail-box">
                   <strong>Parsed compensation &amp; metadata</strong>
-                  <dl className="kv-list">
-                    {Object.entries(selected.parsed).map(([k, v]) => (
-                      <div className="kv-item" key={k}>
-                        <dt>{k.replace(/_/g, " ")}</dt>
-                        <dd>
-                          {k.endsWith("_minor")
-                            ? formatMinor(
-                                v,
-                                typeof selected.parsed.currency === "string"
-                                  ? selected.parsed.currency
-                                  : "INR",
-                              )
-                            : String(v ?? "—")}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <KeyValueList
+                    items={Object.entries(selected.parsed).map(([k, v]) => ({
+                      id: k,
+                      label: k.replace(/_/g, " "),
+                      value: k.endsWith("_minor")
+                        ? formatMinor(
+                            v,
+                            typeof selected.parsed.currency === "string"
+                              ? selected.parsed.currency
+                              : "INR",
+                          )
+                        : String(v ?? "—"),
+                    }))}
+                  />
                   {selected.public_id && (
                     <p>
                       Public issuer verification:{" "}
@@ -235,32 +238,14 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
           </article>
         ))}
 
-        {filtered.length > PAGE_SIZE && (
-          <nav className="pagination-bar" aria-label="Offers pagination">
-            <span className="muted mono">
-              Showing {currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, filtered.length)} of{" "}
-              {filtered.length}
-            </span>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="secondary"
-                disabled={currentPage === 0}
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={currentPage >= totalPages - 1}
-                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-              >
-                Next
-              </button>
-            </div>
-          </nav>
-        )}
+        <PaginationBar
+          page={currentPage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          pageSize={DEFAULT_OFFER_PAGE_SIZE}
+          onPageChange={setPage}
+          ariaLabel="Offers pagination"
+        />
       </section>
     </Page>
   );

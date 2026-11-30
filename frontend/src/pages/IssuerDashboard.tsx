@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, downloadProtectedFile, type CompanyProfile, type IssuedOffer } from "../api";
+import { CURRENCIES } from "../../../shared/constants";
+import { issuerApi } from "../api";
 import { CompanyProfilePanel } from "../components/issuer/CompanyProfilePanel";
 import { IssuedOffersPanel } from "../components/issuer/IssuedOffersPanel";
 import { Alert, CopyButton, Page } from "../components/Ui";
@@ -21,27 +22,19 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
 
   const profile = useQuery({
     queryKey: ["issuer-company"],
-    queryFn: () => api<{ company: CompanyProfile | null }>("/issuer/company", token),
+    queryFn: () => issuerApi.getCompany(token),
   });
 
   const issued = useQuery({
     queryKey: ["issued-offers"],
-    queryFn: () => api<{ items: IssuedOffer[] }>("/issuer/offers", token),
+    queryFn: () => issuerApi.listIssuedOffers(token),
   });
 
   async function onboardCompany(name: string, domain: string): Promise<void> {
     await run(
       "onboard",
       async () => {
-        const res = await api<{ domain: string; dns_txt_host: string; dns_txt_record: string }>(
-          "/issuer/company",
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name, domain }),
-          },
-        );
+        const res = await issuerApi.onboardCompany(token, { name, domain });
         setNotice(
           `Company ${res.domain} registered with an Ed25519 key. Publish TXT record ${res.dns_txt_record} at ${res.dns_txt_host} to verify.`,
         );
@@ -55,15 +48,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     await run(
       simulateDemo ? "verify-demo" : "verify-dns",
       async () => {
-        const res = await api<{ verified: boolean; mode: string; note: string }>(
-          "/issuer/company/verify-domain",
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ simulate_demo: simulateDemo }),
-          },
-        );
+        const res = await issuerApi.verifyDomain(token, simulateDemo);
         setNotice(res.note);
         await cache.invalidateQueries({ queryKey: ["issuer-company"] });
       },
@@ -75,15 +60,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     await run(
       "rotate-key",
       async () => {
-        const res = await api<{ key_version: number; revoke_previous: boolean }>(
-          "/issuer/company/rotate-key",
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ revoke_previous: revokePrevious }),
-          },
-        );
+        const res = await issuerApi.rotateKey(token, revokePrevious);
         setNotice(
           res.revoke_previous
             ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
@@ -99,7 +76,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     await run(
       "revoke-key",
       async () => {
-        await api("/issuer/company/revoke-key", token, { method: "POST" });
+        await issuerApi.revokeKey(token);
         setNotice("Company Ed25519 signing key revoked permanently.");
         await cache.invalidateQueries({ queryKey: ["issuer-company"] });
       },
@@ -113,20 +90,12 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     await run(
       "issue",
       async () => {
-        const res = await api<{ id: string; verify_path: string; note: string }>(
-          "/issuer/offers",
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              candidate_user_id: candidateId.trim(),
-              title,
-              base_minor: Number(baseMinor),
-              currency,
-            }),
-          },
-        );
+        const res = await issuerApi.issueOffer(token, {
+          candidate_user_id: candidateId.trim(),
+          title,
+          base_minor: Number(baseMinor),
+          currency,
+        });
         setVerifyUrl(`${window.location.origin}${res.verify_path}`);
         setNotice(`Signed offer issued (${res.id.slice(0, 8)}).`);
         setTitle("");
@@ -141,7 +110,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     await run(
       `revoke:${offerId}`,
       async () => {
-        await api(`/issuer/offers/${offerId}/revoke`, token, { method: "POST" });
+        await issuerApi.revokeOffer(token, offerId);
         setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
         await cache.invalidateQueries({ queryKey: ["issued-offers"] });
       },
@@ -152,13 +121,7 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   async function downloadArtifact(offerId: string, kind: "pdf" | "qr"): Promise<void> {
     await run(
       `${kind}:${offerId}`,
-      async () => {
-        await downloadProtectedFile(
-          `/issuer/offers/${offerId}/${kind}`,
-          token,
-          `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
-        );
-      },
+      () => issuerApi.downloadArtifact(token, offerId, kind),
       { fallback: "Download failed.", keepNotice: true },
     );
   }
@@ -231,10 +194,11 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
                   value={currency}
                   onChange={(e) => setCurrency(e.target.value)}
                 >
-                  <option value="INR">INR</option>
-                  <option value="USD">USD</option>
-                  <option value="EUR">EUR</option>
-                  <option value="GBP">GBP</option>
+                  {CURRENCIES.map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>

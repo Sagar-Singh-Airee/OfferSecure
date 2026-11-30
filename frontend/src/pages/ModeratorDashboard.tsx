@@ -1,31 +1,24 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useMemo, useState } from "react";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { BLACKLIST_TRANSITIONS, type BlacklistState } from "../../../shared/constants";
 import {
-  api,
+  fraudApi,
   type AuditVerification,
   type ModerationReport,
   type ModerationReportDetail,
+  type PaginatedResponse,
   type User,
 } from "../api";
-import { Alert, LoadingSkeleton, Page } from "../components/Ui";
+import {
+  Alert,
+  EmptyState,
+  KeyValueList,
+  LoadingSkeleton,
+  Page,
+  StatusBadge,
+} from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
-
-/**
- * Mirrors server-side report lifecycle state transitions (BLACKLIST_TRANSITIONS in server/domain.ts)
- * so moderators only pick valid next steps.
- */
-const VALID_NEXT_STATES: Record<string, readonly string[]> = {
-  REPORTED: ["UNDER_REVIEW"],
-  UNDER_REVIEW: ["NOTICE_SENT", "DISMISSED"],
-  NOTICE_SENT: ["CONFIRMED", "DISMISSED"],
-  CONFIRMED: ["BLACKLISTED"],
-  BLACKLISTED: ["APPEALED"],
-  APPEALED: ["UPHELD", "REMOVED"],
-  DISMISSED: [],
-  UPHELD: [],
-  REMOVED: [],
-};
 
 function AuditChainBanner({
   audit,
@@ -62,7 +55,7 @@ function ModerationQueuePanel({
   selectedId,
   onSelect,
 }: {
-  queue: UseQueryResult<{ items: ModerationReport[]; total: number }>;
+  queue: UseQueryResult<PaginatedResponse<ModerationReport>>;
   selectedId: string | null;
   onSelect: (item: ModerationReport) => void;
 }): JSX.Element {
@@ -77,7 +70,7 @@ function ModerationQueuePanel({
         />
       )}
       {queue.data && queue.data.items.length === 0 && (
-        <p className="muted">No reports currently awaiting moderation.</p>
+        <EmptyState message="No reports currently awaiting moderation." />
       )}
       {queue.data && queue.data.items.length > 0 && (
         <div className="stack-list">
@@ -99,7 +92,7 @@ function ModerationQueuePanel({
                   <span>{item.evidence_verified ? "Evidence verified" : "Unverified"}</span>
                 </div>
               </div>
-              <span className="badge badge--yellow">{item.status}</span>
+              <StatusBadge tone="yellow" label={item.status} />
             </button>
           ))}
         </div>
@@ -123,16 +116,26 @@ function ModerationDecisionPanel({
 }: {
   selectedId: string | null;
   detail: UseQueryResult<ModerationReportDetail>;
-  allowedTargets: readonly string[];
-  target: string;
+  allowedTargets: readonly BlacklistState[];
+  target: BlacklistState;
   rationale: string;
   evidenceVerified: boolean;
   busy: boolean;
-  onTargetChange: (value: string) => void;
+  onTargetChange: (value: BlacklistState) => void;
   onEvidenceChange: (checked: boolean) => void;
   onRationaleChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
 }): JSX.Element {
+  const detailRows = detail.data
+    ? [
+        { label: "Status", value: <StatusBadge tone="yellow" label={detail.data.status} /> },
+        { label: "Category", value: detail.data.category },
+        { label: "Narrative", value: detail.data.narrative },
+        { label: "Encrypted Evidence", value: detail.data.evidence },
+        { label: "Evidence Hash", value: detail.data.evidence_hash, mono: true },
+      ]
+    : [];
+
   return (
     <section className="panel panel--elevated">
       <h2>Evidence review &amp; decision</h2>
@@ -148,30 +151,7 @@ function ModerationDecisionPanel({
       )}
       {detail.data && (
         <>
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Status</dt>
-              <dd>
-                <span className="badge badge--yellow">{detail.data.status}</span>
-              </dd>
-            </div>
-            <div className="kv-item">
-              <dt>Category</dt>
-              <dd>{detail.data.category}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Narrative</dt>
-              <dd>{detail.data.narrative}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Encrypted Evidence</dt>
-              <dd>{detail.data.evidence}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Evidence Hash</dt>
-              <dd className="mono">{detail.data.evidence_hash}</dd>
-            </div>
-          </dl>
+          <KeyValueList items={detailRows} />
 
           {allowedTargets.length === 0 ? (
             <p className="muted">
@@ -184,7 +164,7 @@ function ModerationDecisionPanel({
               <select
                 id="mod-target"
                 value={target}
-                onChange={(e) => onTargetChange(e.target.value)}
+                onChange={(e) => onTargetChange(e.target.value as BlacklistState)}
               >
                 {allowedTargets.map((state) => (
                   <option key={state} value={state}>
@@ -233,7 +213,7 @@ function ModerationDecisionPanel({
 export function ModeratorDashboard({ token, user }: { token: string; user: User }): JSX.Element {
   const cache = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [target, setTarget] = useState<string>("UNDER_REVIEW");
+  const [target, setTarget] = useState<BlacklistState>("UNDER_REVIEW");
   const [rationale, setRationale] = useState("");
   const [evidenceVerified, setEvidenceVerified] = useState(false);
   const [audit, setAudit] = useState<AuditVerification | null>(null);
@@ -241,26 +221,24 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
 
   const queue = useQuery({
     queryKey: ["moderation-queue"],
-    queryFn: () => api<{ items: ModerationReport[]; total: number }>("/moderation/reports", token),
+    queryFn: () => fraudApi.listModerationQueue(token),
   });
 
   const detail = useQuery({
     queryKey: ["moderation-detail", selectedId],
-    queryFn: () => api<ModerationReportDetail>(`/moderation/reports/${selectedId}`, token),
+    queryFn: () => fraudApi.getModerationReport(token, selectedId ?? ""),
     enabled: Boolean(selectedId),
     retry: false,
   });
 
   const allowedTargets = useMemo(() => {
-    const status = detail.data?.status;
-    return status ? (VALID_NEXT_STATES[status] ?? []) : [];
+    const status = detail.data?.status as BlacklistState | undefined;
+    return status ? (BLACKLIST_TRANSITIONS[status] ?? []) : [];
   }, [detail.data?.status]);
 
-  useEffect(() => {
-    if (allowedTargets.length > 0 && !allowedTargets.includes(target)) {
-      setTarget(allowedTargets[0]);
-    }
-  }, [allowedTargets, target]);
+  const effectiveTarget = allowedTargets.includes(target)
+    ? target
+    : (allowedTargets[0] ?? "UNDER_REVIEW");
 
   async function applyTransition(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -268,19 +246,11 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
     await run(
       "transition",
       async () => {
-        const res = await api<{ id: string; status: string; evidence_verified: boolean }>(
-          `/moderation/reports/${selectedId}/transition`,
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              target,
-              rationale: rationale.trim(),
-              evidence_verified: evidenceVerified,
-            }),
-          },
-        );
+        const res = await fraudApi.transitionModerationReport(token, selectedId, {
+          target: effectiveTarget,
+          rationale: rationale.trim(),
+          evidence_verified: evidenceVerified,
+        });
         setNotice(`Report ${res.id.slice(0, 8)} moved to ${res.status}.`);
         setRationale("");
         await Promise.all([
@@ -296,7 +266,7 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
     await run(
       "audit",
       async () => {
-        const res = await api<AuditVerification>("/audit/verify", token);
+        const res = await fraudApi.verifyAuditChain(token);
         setAudit(res);
       },
       { fallback: "Audit check failed.", keepNotice: true },
@@ -335,7 +305,7 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
           selectedId={selectedId}
           detail={detail}
           allowedTargets={allowedTargets}
-          target={target}
+          target={effectiveTarget}
           rationale={rationale}
           evidenceVerified={evidenceVerified}
           busy={busyKey === "transition"}

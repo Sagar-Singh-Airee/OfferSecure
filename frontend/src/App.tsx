@@ -1,30 +1,69 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import {
-  api,
+  authApi,
   getSessionHint,
   registerSessionLifecycle,
   setSessionHint,
   type User,
 } from "./api";
-import { ErrorBoundary } from "./components/Ui";
+import { ErrorBoundary, LoadingSkeleton } from "./components/Ui";
 import { WorkspaceShell } from "./components/WorkspaceShell";
-import { AccountSettings } from "./pages/AccountSettings";
-import { AdminDashboard } from "./pages/AdminDashboard";
-import { AuthPage } from "./pages/AuthPage";
-import { CandidateWorkspace } from "./pages/CandidateWorkspace";
-import { CheckOfferPage } from "./pages/CheckOfferPage";
-import { IssuerDashboard } from "./pages/IssuerDashboard";
-import { LandingPage } from "./pages/LandingPage";
-import { ModeratorDashboard } from "./pages/ModeratorDashboard";
-import { OfferDetailPage } from "./pages/OfferDetailPage";
-import { OffersPage } from "./pages/OffersPage";
-import { PayPassportPage } from "./pages/PayPassportPage";
-import { PublicSharePage } from "./pages/PublicSharePage";
-import { PublicVerifyPage } from "./pages/PublicVerifyPage";
-import { ReportFraudPage } from "./pages/ReportFraudPage";
-import { VerifierWorkspace } from "./pages/VerifierWorkspace";
+
+const AccountSettings = lazy(() =>
+  import("./pages/AccountSettings").then((m) => ({ default: m.AccountSettings })),
+);
+const AdminDashboard = lazy(() =>
+  import("./pages/AdminDashboard").then((m) => ({ default: m.AdminDashboard })),
+);
+const AuthPage = lazy(() =>
+  import("./pages/AuthPage").then((m) => ({ default: m.AuthPage })),
+);
+const CandidateWorkspace = lazy(() =>
+  import("./pages/CandidateWorkspace").then((m) => ({ default: m.CandidateWorkspace })),
+);
+const CheckOfferPage = lazy(() =>
+  import("./pages/CheckOfferPage").then((m) => ({ default: m.CheckOfferPage })),
+);
+const IssuerDashboard = lazy(() =>
+  import("./pages/IssuerDashboard").then((m) => ({ default: m.IssuerDashboard })),
+);
+const LandingPage = lazy(() =>
+  import("./pages/LandingPage").then((m) => ({ default: m.LandingPage })),
+);
+const ModeratorDashboard = lazy(() =>
+  import("./pages/ModeratorDashboard").then((m) => ({ default: m.ModeratorDashboard })),
+);
+const OfferDetailPage = lazy(() =>
+  import("./pages/OfferDetailPage").then((m) => ({ default: m.OfferDetailPage })),
+);
+const OffersPage = lazy(() =>
+  import("./pages/OffersPage").then((m) => ({ default: m.OffersPage })),
+);
+const PayPassportPage = lazy(() =>
+  import("./pages/PayPassportPage").then((m) => ({ default: m.PayPassportPage })),
+);
+const PublicSharePage = lazy(() =>
+  import("./pages/PublicSharePage").then((m) => ({ default: m.PublicSharePage })),
+);
+const PublicVerifyPage = lazy(() =>
+  import("./pages/PublicVerifyPage").then((m) => ({ default: m.PublicVerifyPage })),
+);
+const ReportFraudPage = lazy(() =>
+  import("./pages/ReportFraudPage").then((m) => ({ default: m.ReportFraudPage })),
+);
+const VerifierWorkspace = lazy(() =>
+  import("./pages/VerifierWorkspace").then((m) => ({ default: m.VerifierWorkspace })),
+);
+
+function RouteFallback(): JSX.Element {
+  return (
+    <div className="workspace-main">
+      <LoadingSkeleton count={3} label="Loading workspace…" />
+    </div>
+  );
+}
 
 function RoleScreen({ user, token }: { user: User; token: string }): JSX.Element {
   if (user.role === "MODERATOR" || user.role === "SYSTEM_ADMIN") {
@@ -48,64 +87,50 @@ function AuthenticatedApp({
   user: User;
   signOut: () => void;
 }): JSX.Element {
+  const canInspectOffers = user.role === "CANDIDATE" || user.role === "HR_ADMIN";
+
   return (
     <WorkspaceShell token={token} user={user} signOut={signOut}>
-      <Routes>
-        <Route
-          path="/"
-          element={
-            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
-              <CheckOfferPage token={token} />
-            ) : (
-              <Navigate to="/workspace" />
-            )
-          }
-        />
-        <Route
-          path="/offers"
-          element={
-            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
-              <OffersPage token={token} />
-            ) : (
-              <Navigate to="/workspace" />
-            )
-          }
-        />
-        <Route
-          path="/offers/:offerId"
-          element={
-            user.role === "CANDIDATE" || user.role === "HR_ADMIN" ? (
-              <OfferDetailPage token={token} />
-            ) : (
-              <Navigate to="/workspace" />
-            )
-          }
-        />
-        <Route
-          path="/passport"
-          element={
-            user.role === "CANDIDATE" ? <PayPassportPage token={token} /> : <Navigate to="/workspace" />
-          }
-        />
-        <Route
-          path="/report"
-          element={
-            user.role === "CANDIDATE" ? <ReportFraudPage token={token} /> : <Navigate to="/workspace" />
-          }
-        />
-        <Route path="/workspace" element={<RoleScreen user={user} token={token} />} />
-        <Route
-          path="/admin"
-          element={
-            user.role === "SYSTEM_ADMIN" ? <AdminDashboard token={token} /> : <Navigate to="/workspace" />
-          }
-        />
-        <Route
-          path="/account"
-          element={<AccountSettings token={token} user={user} onSignOut={signOut} />}
-        />
-        <Route path="*" element={<Navigate to="/" />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route
+            path="/"
+            element={canInspectOffers ? <CheckOfferPage token={token} /> : <Navigate to="/workspace" />}
+          />
+          <Route
+            path="/offers"
+            element={canInspectOffers ? <OffersPage token={token} /> : <Navigate to="/workspace" />}
+          />
+          <Route
+            path="/offers/:offerId"
+            element={canInspectOffers ? <OfferDetailPage token={token} /> : <Navigate to="/workspace" />}
+          />
+          <Route
+            path="/passport"
+            element={
+              user.role === "CANDIDATE" ? <PayPassportPage token={token} /> : <Navigate to="/workspace" />
+            }
+          />
+          <Route
+            path="/report"
+            element={
+              user.role === "CANDIDATE" ? <ReportFraudPage token={token} /> : <Navigate to="/workspace" />
+            }
+          />
+          <Route path="/workspace" element={<RoleScreen user={user} token={token} />} />
+          <Route
+            path="/admin"
+            element={
+              user.role === "SYSTEM_ADMIN" ? <AdminDashboard token={token} /> : <Navigate to="/workspace" />
+            }
+          />
+          <Route
+            path="/account"
+            element={<AccountSettings token={token} user={user} onSignOut={signOut} />}
+          />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </Suspense>
     </WorkspaceShell>
   );
 }
@@ -141,10 +166,11 @@ export function RootApp(): JSX.Element {
     if (!getSessionHint()) {
       return;
     }
-    let active = true;
-    api<{ authenticated: boolean; access_token?: string; user?: User }>("/auth/session")
+    const controller = new AbortController();
+    authApi
+      .session(controller.signal)
       .then((answer) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         if (answer.authenticated && answer.access_token && answer.user) {
           setSession({ token: answer.access_token, user: answer.user });
         } else {
@@ -152,9 +178,7 @@ export function RootApp(): JSX.Element {
         }
       })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, []);
 
   if (session) {
@@ -168,15 +192,24 @@ export function RootApp(): JSX.Element {
   }
 
   return (
-    <Routes>
-      <Route path="/" element={<LandingPage />} />
-      <Route path="/login" element={<AuthPage onReady={handleSignIn} />} />
-      <Route path="*" element={<Navigate to="/" />} />
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route path="/" element={<LandingPage />} />
+        <Route path="/login" element={<AuthPage onReady={handleSignIn} />} />
+        <Route path="*" element={<Navigate to="/" />} />
+      </Routes>
+    </Suspense>
   );
 }
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 
 /**
  * Top-level application root providing error boundary, React Query cache, and client-side routing.
@@ -186,11 +219,13 @@ export function App(): JSX.Element {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <Routes>
-            <Route path="/verify/:publicId" element={<PublicVerifyPage />} />
-            <Route path="/share/:token" element={<PublicSharePage />} />
-            <Route path="*" element={<RootApp />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/verify/:publicId" element={<PublicVerifyPage />} />
+              <Route path="/share/:token" element={<PublicSharePage />} />
+              <Route path="*" element={<RootApp />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </QueryClientProvider>
     </ErrorBoundary>

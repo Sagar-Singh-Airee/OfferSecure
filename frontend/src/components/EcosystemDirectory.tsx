@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, type DirectorySummary } from "../api";
-import { Alert, LoadingSkeleton } from "./Ui";
+import { fraudApi } from "../api";
+import { toErrorMessage } from "../utils/format";
+import { Alert, EmptyState, LoadingSkeleton, StatusBadge } from "./Ui";
 
 /**
  * Displays verified company issuers and non-PII confirmed fraud blacklist advisories
@@ -9,7 +10,7 @@ import { Alert, LoadingSkeleton } from "./Ui";
 export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
   const directory = useQuery({
     queryKey: ["directory-summary"],
-    queryFn: () => api<DirectorySummary>("/directory/summary", token),
+    queryFn: () => fraudApi.getDirectorySummary(token),
   });
 
   return (
@@ -23,15 +24,11 @@ export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
         {directory.isError && (
           <Alert
             variant="error"
-            message={
-              directory.error instanceof Error
-                ? directory.error.message
-                : "Could not load verified issuers."
-            }
+            message={toErrorMessage(directory.error, "Could not load verified issuers.")}
           />
         )}
         {directory.data && directory.data.verified_companies.length === 0 && (
-          <p className="muted">No active domain-verified issuers registered yet.</p>
+          <EmptyState message="No active domain-verified issuers registered yet." />
         )}
         {directory.data && directory.data.verified_companies.length > 0 && (
           <div className="stack-list">
@@ -45,9 +42,7 @@ export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
                     <span className="mono">Key v{company.key_version}</span>
                   </p>
                 </div>
-                <span className="badge badge--green">
-                  <span aria-hidden="true">✓</span> Active issuer
-                </span>
+                <StatusBadge tone="green" icon="✓" label="Active issuer" />
               </div>
             ))}
           </div>
@@ -61,7 +56,7 @@ export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
         </p>
         {directory.isLoading && <LoadingSkeleton count={2} label="Loading fraud advisories…" />}
         {directory.data && directory.data.blacklist_advisories.length === 0 && (
-          <p className="muted">No confirmed blacklist advisories are active right now.</p>
+          <EmptyState message="No confirmed blacklist advisories are active right now." />
         )}
         {directory.data && directory.data.blacklist_advisories.length > 0 && (
           <div className="stack-list">
@@ -77,7 +72,7 @@ export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
                     <span>{new Date(entry.decision_date).toLocaleDateString()}</span>
                   </p>
                 </div>
-                <span className="badge badge--red">{entry.status}</span>
+                <StatusBadge tone="red" label={entry.status} />
               </div>
             ))}
           </div>

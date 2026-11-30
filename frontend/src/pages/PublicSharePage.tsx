@@ -1,8 +1,8 @@
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api";
-import { Alert, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
-import { formatMinor } from "../utils/format";
+import { sharesApi } from "../api";
+import { Alert, KeyValueList, LoadingSkeleton, useDocumentTitle } from "../components/Ui";
+import { formatMinor, toErrorMessage } from "../utils/format";
 
 /**
  * Public consented Pay Passport viewer displaying only candidate-authorized fields
@@ -13,7 +13,7 @@ export function PublicSharePage(): JSX.Element {
   const { token = "" } = useParams();
   const result = useQuery({
     queryKey: ["public-share", token],
-    queryFn: () => api<{ fields: Record<string, unknown> }>(`/shares/${token}`),
+    queryFn: () => sharesApi.redeemPublic(token),
     retry: false,
   });
 
@@ -38,11 +38,10 @@ export function PublicSharePage(): JSX.Element {
       {result.error && (
         <Alert
           variant="error"
-          message={
-            result.error instanceof Error
-              ? result.error.message
-              : "This share link is expired, revoked, or unavailable."
-          }
+          message={toErrorMessage(
+            result.error,
+            "This share link is expired, revoked, or unavailable.",
+          )}
         />
       )}
       {result.data && (
@@ -50,14 +49,13 @@ export function PublicSharePage(): JSX.Element {
           <p className="muted">
             Only fields explicitly authorized by the candidate are disclosed below.
           </p>
-          <dl className="kv-list">
-            {Object.entries(result.data.fields).map(([name, value]) => (
-              <div className="kv-item" key={name}>
-                <dt>{name.replace(/_/g, " ").toUpperCase()}</dt>
-                <dd>{renderFieldValue(value)}</dd>
-              </div>
-            ))}
-          </dl>
+          <KeyValueList
+            items={Object.entries(result.data.fields).map(([name, value]) => ({
+              id: name,
+              label: name.replace(/_/g, " ").toUpperCase(),
+              value: renderFieldValue(value),
+            }))}
+          />
         </section>
       )}
     </main>

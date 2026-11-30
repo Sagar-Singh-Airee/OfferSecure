@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
-import { api } from "../api";
+import { fraudApi, type BlacklistMatch } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
-import { Alert, Page } from "../components/Ui";
+import { Alert, Page, StatusBadge } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 
 /**
@@ -9,11 +9,7 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
  */
 export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
   const [identifier, setIdentifier] = useState("");
-  const [matches, setMatches] = useState<Array<{
-    status: string;
-    category: string;
-    decision_date: string;
-  }> | null>(null);
+  const [matches, setMatches] = useState<BlacklistMatch[] | null>(null);
   const { busyKey, failure, run } = useAsyncAction();
   const busy = busyKey === "lookup";
 
@@ -22,9 +18,7 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
     await run(
       "lookup",
       async () => {
-        const result = await api<{
-          matches: Array<{ status: string; category: string; decision_date: string }>;
-        }>(`/blacklist?identifier=${encodeURIComponent(identifier)}`, token);
+        const result = await fraudApi.lookupVerifierBlacklist(token, identifier);
         setMatches(result.matches);
       },
       { fallback: "Could not complete the restricted lookup." },
@@ -61,7 +55,7 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
             ) : (
               matches.map((match, index) => (
                 <article className="share-row" key={`${match.status}-${index}`}>
-                  <span className="badge badge--red">{match.status}</span>
+                  <StatusBadge tone="red" label={match.status} />
                   <p className="meta-inline">
                     <span>{match.category}</span>
                     <span aria-hidden="true">·</span>

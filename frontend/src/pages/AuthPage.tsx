@@ -1,6 +1,7 @@
 import { FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, type User } from "../api";
+import { MIN_PASSWORD_LENGTH } from "../../../shared/constants";
+import { authApi, type User } from "../api";
 import { Alert, useDocumentTitle } from "../components/Ui";
 import { copy } from "../copy";
 import {
@@ -86,8 +87,12 @@ function PasswordField({
         id="password"
         type={showPassword ? "text" : "password"}
         autoComplete={registering ? "new-password" : "current-password"}
-        placeholder={registering ? "Create a 12+ character passphrase" : "Enter your password"}
-        minLength={12}
+        placeholder={
+          registering
+            ? `Create a ${MIN_PASSWORD_LENGTH}+ character passphrase`
+            : "Enter your password"
+        }
+        minLength={MIN_PASSWORD_LENGTH}
         required
         value={password}
         onChange={(event) => onChange(event.target.value)}
@@ -180,12 +185,8 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
   }
 
   async function completeFirebaseSignIn(idToken: string): Promise<void> {
-    const answer = await api<{ access_token: string }>("/auth/firebase/exchange", undefined, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id_token: idToken }),
-    });
-    const user = await api<User>("/me", answer.access_token);
+    const answer = await authApi.firebaseExchange(idToken);
+    const user = await authApi.me(answer.access_token);
     onReady(answer.access_token, user);
   }
 
@@ -207,18 +208,10 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
           return;
         }
         if (registering) {
-          await api("/auth/register", undefined, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, password, role }),
-          });
+          await authApi.register({ email, password, role });
         }
-        const signIn = await api<{ access_token: string }>("/auth/login", undefined, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password }),
-        });
-        const user = await api<User>("/me", signIn.access_token);
+        const signIn = await authApi.login({ email, password });
+        const user = await authApi.me(signIn.access_token);
         onReady(signIn.access_token, user);
       },
       { fallback: "Unable to continue." },

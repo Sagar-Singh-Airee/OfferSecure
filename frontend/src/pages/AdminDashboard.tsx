@@ -1,17 +1,18 @@
 import { useState } from "react";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { ROLES } from "../../../shared/constants";
 import {
-  api,
+  adminApi,
+  fraudApi,
   type AdminCompany,
   type AdminUser,
   type AuditVerification,
+  type PaginatedResponse,
   type Role,
 } from "../api";
-import { Alert, LoadingSkeleton, Page } from "../components/Ui";
+import { Alert, EmptyState, LoadingSkeleton, Page, StatGrid } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
-
-const ALL_ROLES: Role[] = ["CANDIDATE", "HR_ADMIN", "VERIFIER", "MODERATOR", "SYSTEM_ADMIN"];
 
 function AdminUsersPanel({
   users,
@@ -20,7 +21,7 @@ function AdminUsersPanel({
   onRoleDraftChange,
   onUpdateRole,
 }: {
-  users: UseQueryResult<{ items: AdminUser[] }>;
+  users: UseQueryResult<PaginatedResponse<AdminUser>>;
   roleDrafts: Record<string, Role>;
   busyKey: string | null;
   onRoleDraftChange: (userId: string, role: Role) => void;
@@ -51,7 +52,7 @@ function AdminUsersPanel({
                     value={selected}
                     onChange={(e) => onRoleDraftChange(u.id, e.target.value as Role)}
                   >
-                    {ALL_ROLES.map((r) => (
+                    {ROLES.map((r) => (
                       <option key={r} value={r}>
                         {r}
                       </option>
@@ -80,7 +81,7 @@ function AdminCompaniesPanel({
   busyKey,
   onRevokeKey,
 }: {
-  companies: UseQueryResult<{ items: AdminCompany[] }>;
+  companies: UseQueryResult<PaginatedResponse<AdminCompany>>;
   busyKey: string | null;
   onRevokeKey: (companyId: string, name: string) => void;
 }): JSX.Element {
@@ -95,7 +96,7 @@ function AdminCompaniesPanel({
         />
       )}
       {companies.data && companies.data.items.length === 0 && (
-        <p className="muted">No companies registered yet.</p>
+        <EmptyState message="No companies registered yet." />
       )}
       {companies.data && companies.data.items.length > 0 && (
         <div className="stack-list">
@@ -143,12 +144,12 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
 
   const users = useQuery({
     queryKey: ["admin-users"],
-    queryFn: () => api<{ items: AdminUser[] }>("/admin/users", token),
+    queryFn: () => adminApi.listUsers(token),
   });
 
   const companies = useQuery({
     queryKey: ["admin-companies"],
-    queryFn: () => api<{ items: AdminCompany[] }>("/admin/companies", token),
+    queryFn: () => adminApi.listCompanies(token),
   });
 
   async function updateUserRole(userId: string, currentRole: Role): Promise<void> {
@@ -156,15 +157,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
     await run(
       `role:${userId}`,
       async () => {
-        const updated = await api<{ id: string; role: string }>(
-          `/admin/users/${userId}/role`,
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ role: nextRole }),
-          },
-        );
+        const updated = await adminApi.updateUserRole(token, userId, nextRole);
         setNotice(`Updated user ${updated.id.slice(0, 8)} to ${updated.role}.`);
         setRoleDrafts((prev) => {
           const { [userId]: _removed, ...rest } = prev;
@@ -180,11 +173,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
     await run(
       `key:${companyId}`,
       async () => {
-        await api<{ id: string; status: string }>(
-          `/admin/companies/${companyId}/revoke-key`,
-          token,
-          { method: "POST" },
-        );
+        await adminApi.revokeCompanyKey(token, companyId);
         setNotice(`Revoked Ed25519 signing key for ${name}.`);
         await cache.invalidateQueries({ queryKey: ["admin-companies"] });
       },
@@ -196,7 +185,7 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
     await run(
       "audit",
       async () => {
-        const res = await api<AuditVerification>("/audit/verify", token);
+        const res = await fraudApi.verifyAuditChain(token);
         setAuditResult(res);
         setNotice(
           res.valid
@@ -223,20 +212,13 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
       {notice && <Alert variant="ok" message={notice} />}
       {failure && <Alert variant="error" message={failure} />}
 
-      <div className="stats-row">
-        <div className="stat-card">
-          <span className="stat-label">Users</span>
-          <strong className="stat-value">{users.data?.items.length ?? "—"}</strong>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Companies</span>
-          <strong className="stat-value">{companies.data?.items.length ?? "—"}</strong>
-        </div>
-        <div className="stat-card">
-          <span className="stat-label">Audit Chain</span>
-          <strong className="stat-value">{auditSummary}</strong>
-        </div>
-      </div>
+      <StatGrid
+        items={[
+          { label: "Users", value: users.data?.items.length ?? "—" },
+          { label: "Companies", value: companies.data?.items.length ?? "—" },
+          { label: "Audit Chain", value: auditSummary },
+        ]}
+      />
 
       <section className="panel panel--elevated">
         <div className="section-head-row">

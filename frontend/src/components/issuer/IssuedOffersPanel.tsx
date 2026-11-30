@@ -1,5 +1,5 @@
 import type { IssuedOffer } from "../../api";
-import { Alert, LoadingSkeleton } from "../Ui";
+import { Alert, EmptyState, LoadingSkeleton, StatusBadge } from "../Ui";
 
 interface IssuedOffersPanelProps {
   items: IssuedOffer[];
@@ -32,7 +32,7 @@ export function IssuedOffersPanel({
         <Alert variant="error" message={errorMessage ?? "Could not load issued offers."} />
       )}
       {!isLoading && !isError && items.length === 0 && (
-        <p className="muted">No signed offers issued by your company yet.</p>
+        <EmptyState message="No signed offers issued by your company yet." />
       )}
       {!isLoading && !isError && items.length > 0 && (
         <div className="stack-list">
@@ -46,9 +46,10 @@ export function IssuedOffersPanel({
                 </div>
               </div>
               <div className="row-actions">
-                <span className={`badge ${item.state === "REVOKED" ? "badge--red" : "badge--green"}`}>
-                  {item.state}
-                </span>
+                <StatusBadge
+                  tone={item.state === "REVOKED" ? "red" : "green"}
+                  label={item.state}
+                />
                 {item.verify_path && (
                   <a
                     className="secondary"

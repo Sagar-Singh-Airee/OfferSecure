@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, registerSessionLifecycle } from "./api";
+import { api, offersApi, registerSessionLifecycle, sharesApi } from "./api";
 
 describe("api helper", () => {
   afterEach(() => {
@@ -44,6 +44,45 @@ describe("api helper", () => {
       message: "Invalid credentials.",
       status: 401,
     });
+  });
+
+  it("normalizes network failures and malformed JSON responses cleanly", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    await expect(api("/offers", "tok")).rejects.toMatchObject({
+      message: "Network request failed. Check your connection and try again.",
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("<html>unexpected proxy html</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      ),
+    );
+    await expect(api("/offers", "tok")).rejects.toMatchObject({
+      message: "Received an unexpected response format from the server.",
+      status: 200,
+    });
+  });
+
+  it("dispatches domain endpoint clients accurately", async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ items: [], total: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await offersApi.list("tok", 50);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/offers?limit=50");
+
+    await sharesApi.revoke("tok", "sh-1");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/shares/sh-1");
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("DELETE");
   });
 
   it("performs a single-flight /auth/refresh on concurrent 401 responses and retries with the new token", async () => {

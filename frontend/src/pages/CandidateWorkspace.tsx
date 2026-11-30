@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
-import { api, type User } from "../api";
+import { fraudApi, type CandidateBlacklistResponse, type User } from "../api";
 import { EcosystemDirectory } from "../components/EcosystemDirectory";
-import { Alert, CopyButton, Page } from "../components/Ui";
+import { Alert, CopyButton, KeyValueList, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 
 /**
@@ -9,7 +9,7 @@ import { useAsyncAction } from "../hooks/useAsyncAction";
  */
 export function CandidateWorkspace({ token, user }: { token: string; user: User }): JSX.Element {
   const [identifier, setIdentifier] = useState("");
-  const [result, setResult] = useState<{ caution: boolean; message: string } | null>(null);
+  const [result, setResult] = useState<CandidateBlacklistResponse | null>(null);
   const { busyKey, failure, run } = useAsyncAction();
   const busy = busyKey === "lookup";
 
@@ -18,10 +18,7 @@ export function CandidateWorkspace({ token, user }: { token: string; user: User 
     await run(
       "lookup",
       async () => {
-        const res = await api<{ caution: boolean; message: string }>(
-          `/blacklist?identifier=${encodeURIComponent(identifier)}`,
-          token,
-        );
+        const res = await fraudApi.lookupCandidateBlacklist(token, identifier);
         setResult(res);
       },
       { fallback: "Lookup failed." },
@@ -37,22 +34,13 @@ export function CandidateWorkspace({ token, user }: { token: string; user: User 
       <div className="grid grid--two">
         <section className="panel">
           <h2>Your OfferSecure identity</h2>
-          <dl className="kv-list">
-            <div className="kv-item">
-              <dt>Account email</dt>
-              <dd>{user.email}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Role</dt>
-              <dd>{user.role.replace("_", " ")}</dd>
-            </div>
-            <div className="kv-item">
-              <dt>Candidate User ID</dt>
-              <dd>
-                <code>{user.id}</code>
-              </dd>
-            </div>
-          </dl>
+          <KeyValueList
+            items={[
+              { label: "Account email", value: user.email },
+              { label: "Role", value: user.role.replace("_", " ") },
+              { label: "Candidate User ID", value: <code>{user.id}</code> },
+            ]}
+          />
           <CopyButton value={user.id} label="Copy Candidate User ID" />
         </section>
 

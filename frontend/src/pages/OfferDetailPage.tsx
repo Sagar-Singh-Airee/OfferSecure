@@ -2,13 +2,20 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
-  api,
-  downloadProtectedFile,
-  type Assessment,
+  issuerApi,
+  offersApi,
   type OfferDetail,
   type SignalsResponse,
 } from "../api";
-import { Alert, LoadingSkeleton, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
+import {
+  Alert,
+  KeyValueList,
+  LoadingSkeleton,
+  Page,
+  RiskMeter,
+  signalStatusMeta,
+  TrustBadge,
+} from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { formatMinor, toErrorMessage } from "../utils/format";
 
@@ -123,14 +130,7 @@ function OfferMetadataPanel({ parsed }: { parsed: Record<string, unknown> }): JS
   return (
     <section className="panel panel--elevated">
       <h2>Extracted offer metadata</h2>
-      <dl className="kv-list">
-        {rows.map((row) => (
-          <div className="kv-item" key={row.label}>
-            <dt>{row.label}</dt>
-            <dd>{row.value}</dd>
-          </div>
-        ))}
-      </dl>
+      <KeyValueList items={rows} />
       {missingFields.length > 0 && (
         <Alert variant="info" message={`Missing or ambiguous fields: ${missingFields.join(", ")}.`} />
       )}
@@ -212,13 +212,13 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
 
   const detail = useQuery({
     queryKey: ["offer-detail", offerId],
-    queryFn: () => api<OfferDetail>(`/offers/${offerId}`, token),
+    queryFn: () => offersApi.getDetail(token, offerId),
     enabled: Boolean(offerId),
   });
 
   const signals = useQuery({
     queryKey: ["offer-signals", offerId],
-    queryFn: () => api<SignalsResponse>(`/offers/${offerId}/signals`, token),
+    queryFn: () => offersApi.getSignals(token, offerId),
     enabled: Boolean(detail.data?.trust_level),
     retry: false,
   });
@@ -227,7 +227,7 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
     await run(
       "verify",
       async () => {
-        const res = await api<Assessment>(`/offers/${offerId}/verify`, token, { method: "POST" });
+        const res = await offersApi.verify(token, offerId);
         setNotice(`Assessment complete: ${res.trust_level} (${res.risk_score}/100).`);
         await Promise.all([
           cache.invalidateQueries({ queryKey: ["offer-detail", offerId] }),
@@ -243,11 +243,7 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
     await run(
       "ai",
       async () => {
-        const res = await api<{ summary: string; mode: string; disclaimer: string }>(
-          `/offers/${offerId}/ai-explanation`,
-          token,
-          { method: "POST" },
-        );
+        const res = await offersApi.explainWithAi(token, offerId);
         setAiText({ summary: res.summary, disclaimer: res.disclaimer });
       },
       { fallback: "Could not generate AI explanation." },
@@ -257,13 +253,7 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
   async function downloadArtifact(kind: "pdf" | "qr"): Promise<void> {
     await run(
       kind,
-      async () => {
-        await downloadProtectedFile(
-          `/issuer/offers/${offerId}/${kind}`,
-          token,
-          `offersecure-${offerId.slice(0, 8)}.${kind === "pdf" ? "pdf" : "svg"}`,
-        );
-      },
+      () => issuerApi.downloadArtifact(token, offerId, kind),
       { fallback: "Download failed.", keepNotice: true },
     );
   }

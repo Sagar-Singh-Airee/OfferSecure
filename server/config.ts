@@ -1,5 +1,7 @@
 import os from "node:os";
 import path from "node:path";
+import { UPLOAD_MAX_BYTES } from "../shared/constants.js";
+import { SERVER_DEFAULTS } from "./constants.js";
 
 const DEFAULT_JWT_SECRET = "demo-only-secret-change-me-before-production";
 const DEFAULT_MASTER_KEY = "ZGVtby1vbmx5LTMyLWJ5dGUtbWFzdGVyLWtleS0xMjM=";
@@ -166,14 +168,14 @@ export function getSettings(): AppSettings {
     corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
     googleCloudOcrEndpoint: (process.env.GOOGLE_CLOUD_OCR_ENDPOINT || "").trim(),
     dataFilePath: resolveDataFilePath(),
-    accessTokenMinutes: 15,
-    refreshTokenDays: 7,
-    uploadMaxBytes: 5 * 1024 * 1024,
-    simhashDistanceThreshold: 3,
-    blacklistNoticeDays: 7,
-    authRateLimitPerMinute: 30,
-    sensitiveRateLimitPerMinute: 60,
-    publicVerifyPerMinute: 60,
+    accessTokenMinutes: SERVER_DEFAULTS.ACCESS_TOKEN_MINUTES,
+    refreshTokenDays: SERVER_DEFAULTS.REFRESH_TOKEN_DAYS,
+    uploadMaxBytes: UPLOAD_MAX_BYTES,
+    simhashDistanceThreshold: SERVER_DEFAULTS.SIMHASH_DISTANCE_THRESHOLD,
+    blacklistNoticeDays: SERVER_DEFAULTS.BLACKLIST_NOTICE_DAYS,
+    authRateLimitPerMinute: SERVER_DEFAULTS.AUTH_RATE_LIMIT_PER_MINUTE,
+    sensitiveRateLimitPerMinute: SERVER_DEFAULTS.SENSITIVE_RATE_LIMIT_PER_MINUTE,
+    publicVerifyPerMinute: SERVER_DEFAULTS.PUBLIC_VERIFY_PER_MINUTE,
     aiExplanationsEnabled: process.env.AI_EXPLANATIONS_ENABLED === "true",
     firebaseAuthEnabled: process.env.FIREBASE_AUTH_ENABLED === "true",
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID || "",

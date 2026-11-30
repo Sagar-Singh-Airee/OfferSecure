@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { api, type User } from "../api";
+import { authApi, type User } from "../api";
 import { copy } from "../copy";
 
 /**
@@ -38,7 +38,7 @@ export function WorkspaceShell({
     if (signingOut) return;
     setSigningOut(true);
     try {
-      await api<void>("/auth/logout", token, { method: "POST" }).catch(() => undefined);
+      await authApi.logout(token).catch(() => undefined);
       signOut();
       navigate("/");
     } finally {

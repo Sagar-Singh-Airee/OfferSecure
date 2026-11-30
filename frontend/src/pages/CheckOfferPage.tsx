@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, type Assessment, type Signal, type SignalsResponse } from "../api";
+import { UPLOAD_MAX_BYTES } from "../../../shared/constants";
+import { offersApi, type Assessment, type Signal } from "../api";
 import { EmptyVaultIllustration } from "../components/Illustrations";
-import { Alert, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
+import { Alert, EmptyState, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
 import { copy } from "../copy";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { signalLabel, toErrorMessage } from "../utils/format";
@@ -68,7 +69,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       setFailure("Select a PDF, PNG, or JPEG document first.");
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
+    if (file.size > UPLOAD_MAX_BYTES) {
       setFailure("This file exceeds the 5 MB upload limit.");
       return;
     }
@@ -78,16 +79,10 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       "assess",
       async () => {
         setNotice("Uploading and validating document bytes…");
-        const form = new FormData();
-        form.append("file", file);
-        const created = await api<{ id: string }>("/offers", token, { method: "POST", body: form });
+        const created = await offersApi.upload(token, file);
         setNotice("Evaluating deterministic risk signals…");
-        const result = await api<Assessment>(`/offers/${created.id}/verify`, token, {
-          method: "POST",
-        });
-        const breakdown = await api<SignalsResponse>(`/offers/${created.id}/signals`, token).catch(
-          () => null,
-        );
+        const result = await offersApi.verify(token, created.id);
+        const breakdown = await offersApi.getSignals(token, created.id).catch(() => null);
         setOfferId(created.id);
         setAssessment(result);
         setSignals(breakdown?.signals ?? []);
@@ -105,11 +100,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       "ai",
       async () => {
         try {
-          const result = await api<{ summary: string; provider: string; disclaimer: string }>(
-            `/offers/${offerId}/ai-explanation`,
-            token,
-            { method: "POST" },
-          );
+          const result = await offersApi.explainWithAi(token, offerId);
           setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
         } catch (err) {
           setAiText(toErrorMessage(err, "AI explanation is unavailable."));
@@ -226,10 +217,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
               {aiText && <pre className="ai-copy">{aiText}</pre>}
             </>
           ) : (
-            <div className="empty-state">
-              <EmptyVaultIllustration />
-              <p className="muted">{copy.status}</p>
-            </div>
+            <EmptyState illustration={<EmptyVaultIllustration />} message={copy.status} />
           )}
         </section>
       </div>

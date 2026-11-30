@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import multer from "multer";
 import type { AppSettings } from "./config.js";
 import { DomainError } from "./domain.js";
-import { RollingWindowRateLimiter, sendProblem } from "./http.js";
+import { isHtmlBrowserNavigation, RollingWindowRateLimiter, sendProblem } from "./http.js";
 import { createAdminRouter } from "./routes/admin.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createFraudRouter } from "./routes/fraud.js";
@@ -26,12 +26,6 @@ const SENSITIVE_EXACT_PATHS = new Set([
   "/blacklist",
   "/directory/summary",
 ]);
-
-function isHtmlBrowserNavigation(req: Request): boolean {
-  if (req.method !== "GET") return false;
-  const accept = req.headers.accept ?? "";
-  return accept.includes("text/html") && !accept.includes("application/json");
-}
 
 function isSensitiveApiPath(path: string, isHtmlNavigation: boolean): boolean {
   if (isHtmlNavigation && (path === "/offers" || path.startsWith("/offers/"))) {

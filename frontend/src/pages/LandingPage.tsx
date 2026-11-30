@@ -230,7 +230,7 @@ export function LandingPage(): JSX.Element {
               </p>
             </div>
             <form className="landing-verify-form" onSubmit={lookupOffer}>
-              <label htmlFor="landing-public-id" className="skip">
+              <label htmlFor="landing-public-id" className="sr-only">
                 Offer Public ID
               </label>
               <input

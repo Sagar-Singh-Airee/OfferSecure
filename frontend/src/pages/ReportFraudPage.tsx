@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Offer, type UserReport } from "../api";
-import { Alert, LoadingSkeleton, Page } from "../components/Ui";
+import { fraudApi, offersApi } from "../api";
+import { Alert, EmptyState, LoadingSkeleton, Page, StatusBadge } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 
 /**
@@ -11,11 +11,11 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const offers = useQuery({
     queryKey: ["offers"],
-    queryFn: () => api<{ items: Offer[] }>("/offers", token),
+    queryFn: () => offersApi.list(token),
   });
   const myReports = useQuery({
     queryKey: ["my-reports"],
-    queryFn: () => api<{ items: UserReport[] }>("/reports", token),
+    queryFn: () => fraudApi.listMyReports(token),
   });
   const [category, setCategory] = useState("payment scam");
   const [identifier, setIdentifier] = useState("");
@@ -35,15 +35,7 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
     await run(
       `appeal:${reportId}`,
       async () => {
-        const updated = await api<{ id: string; status: string }>(
-          `/reports/${reportId}/appeal`,
-          token,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rationale }),
-          },
-        );
+        const updated = await fraudApi.appealReport(token, reportId, rationale);
         setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
         await cache.invalidateQueries({ queryKey: ["my-reports"] });
       },
@@ -56,16 +48,12 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
     await run(
       "report",
       async () => {
-        const result = await api<{ id: string; status: string }>("/reports", token, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            category,
-            identifier,
-            offer_id: offerId || null,
-            description,
-            evidence,
-          }),
+        const result = await fraudApi.submitReport(token, {
+          category,
+          identifier,
+          offer_id: offerId || null,
+          description,
+          evidence,
         });
         setNotice(
           `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
@@ -158,7 +146,7 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
           <h2>My filed reports</h2>
           {myReports.isPending && <LoadingSkeleton count={2} label="Loading your filed reports…" />}
           {myReports.data && myReports.data.items.length === 0 && (
-            <p className="muted">You have not filed any fraud reports yet.</p>
+            <EmptyState message="You have not filed any fraud reports yet." />
           )}
           {myReports.data && myReports.data.items.length > 0 && (
             <div className="stack-list">
@@ -167,7 +155,10 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
                   <div>
                     <strong>{r.category}</strong>
                     <div className="meta-inline">
-                      <span>{r.status}</span>
+                      <StatusBadge
+                        tone={r.status === "BLACKLISTED" || r.status === "UPHELD" ? "red" : "neutral"}
+                        label={r.status}
+                      />
                       <span aria-hidden="true">·</span>
                       <span>Filed {new Date(r.created_at).toLocaleDateString()}</span>
                       <span aria-hidden="true">·</span>

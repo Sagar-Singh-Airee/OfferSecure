@@ -1,4 +1,15 @@
 import { z } from "zod";
+import {
+  BLACKLIST_STATES,
+  CURRENCIES,
+  MAX_PASSWORD_LENGTH,
+  MAX_VIEW_CAP,
+  MIN_PASSWORD_LENGTH,
+  MIN_VIEW_CAP,
+  ROLES,
+  SHARE_FIELD_NAMES,
+  SHARE_MODES,
+} from "../shared/constants.js";
 import { DomainError } from "./domain.js";
 
 /**
@@ -14,6 +25,12 @@ export function parseWithSchema<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 export const uuidSchema = z.string().uuid("A valid resource UUID is required.");
+export const nonEmptyTokenParamSchema = z
+  .string()
+  .trim()
+  .min(8, "A valid verification or share token is required.")
+  .max(256, "Verification or share token is too long.")
+  .regex(/^[A-Za-z0-9_-]+$/, "Token contains unsupported characters.");
 
 export const paginationQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -28,8 +45,8 @@ export const registerSchema = z.object({
     .max(254, "Email address is too long."),
   password: z
     .string()
-    .min(12, "Password must be between 12 and 128 characters.")
-    .max(128, "Password must be between 12 and 128 characters."),
+    .min(MIN_PASSWORD_LENGTH, `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`)
+    .max(MAX_PASSWORD_LENGTH, `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`),
   role: z.string().default("CANDIDATE"),
 });
 
@@ -52,14 +69,19 @@ export const createShareSchema = z.object({
   fields: z
     .array(
       z.object({
-        name: z.enum(["base", "bonus", "joining_bonus", "equity", "currency", "frequency"]),
-        mode: z.enum(["EXACT", "RANGE", "HIDDEN"]),
+        name: z.enum(SHARE_FIELD_NAMES),
+        mode: z.enum(SHARE_MODES),
       }),
     )
     .min(1, "At least one share field is required.")
-    .max(6, "At most six share fields are allowed."),
+    .max(SHARE_FIELD_NAMES.length, `At most ${SHARE_FIELD_NAMES.length} share fields are allowed.`),
   expires_at: z.string().min(1, "A valid expiry timestamp is required."),
-  view_cap: z.coerce.number().int().min(1, "view_cap must be between 1 and 100.").max(100).default(10),
+  view_cap: z.coerce
+    .number()
+    .int()
+    .min(MIN_VIEW_CAP, `view_cap must be between ${MIN_VIEW_CAP} and ${MAX_VIEW_CAP}.`)
+    .max(MAX_VIEW_CAP)
+    .default(10),
 });
 
 export const createReportSchema = z.object({
@@ -75,17 +97,7 @@ export const appealReportSchema = z.object({
 });
 
 export const moderationTransitionSchema = z.object({
-  target: z.enum([
-    "REPORTED",
-    "UNDER_REVIEW",
-    "NOTICE_SENT",
-    "CONFIRMED",
-    "DISMISSED",
-    "BLACKLISTED",
-    "APPEALED",
-    "UPHELD",
-    "REMOVED",
-  ]),
+  target: z.enum(BLACKLIST_STATES),
   rationale: z.string().trim().min(10, "Rationale must be at least 10 characters.").max(2000),
   evidence_verified: z.boolean().optional().default(false),
 });
@@ -122,11 +134,11 @@ export const issueOfferSchema = z.object({
     .int("Valid base_minor integer is required.")
     .min(0)
     .max(10_000_000_000),
-  currency: z.enum(["INR", "USD", "EUR", "GBP"]),
+  currency: z.enum(CURRENCIES),
   title: z.string().trim().min(2, "Role title must be between 2 and 120 characters.").max(120),
 });
 
 export const updateUserRoleSchema = z.object({
-  role: z.enum(["CANDIDATE", "HR_ADMIN", "VERIFIER", "MODERATOR", "SYSTEM_ADMIN"]),
+  role: z.enum(ROLES),
   company_id: z.string().uuid("Valid company_id (UUID) is required.").nullable().optional(),
 });
