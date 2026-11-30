@@ -107,8 +107,7 @@ function hasValidFirebaseTimestamps(claims: FirebaseTokenClaims): boolean {
     typeof claims.exp === "number" &&
     Number.isFinite(claims.exp) &&
     claims.exp > nowSeconds - FIREBASE_CLOCK_SKEW_SECONDS;
-  const authTimeValid =
-    claims.auth_time === undefined || isPastUnixTimestamp(claims.auth_time, nowSeconds);
+  const authTimeValid = isPastUnixTimestamp(claims.auth_time, nowSeconds);
   return expValid && isPastUnixTimestamp(claims.iat, nowSeconds) && authTimeValid;
 }
 

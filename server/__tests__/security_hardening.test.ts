@@ -159,6 +159,40 @@ describe("Security hardening regressions", () => {
       status: 401,
     });
 
+    // Missing auth_time claim must be rejected
+    const missingAuthTimeToken = jwt.sign(
+      {
+        sub: baseClaims.sub,
+        email: baseClaims.email,
+        email_verified: true,
+        aud: baseClaims.aud,
+        iss: baseClaims.iss,
+        iat: baseClaims.iat,
+        exp: baseClaims.exp,
+      },
+      privateKey,
+      {
+        algorithm: "RS256",
+        keyid: "kid-1",
+      },
+    );
+    await expect(
+      exchangeFirebaseToken(missingAuthTimeToken, settings, store, certsFetch),
+    ).rejects.toMatchObject({
+      status: 401,
+    });
+
+    // Future auth_time claim must be rejected
+    const futureAuthTimeToken = jwt.sign({ ...baseClaims, auth_time: nowSec + 600 }, privateKey, {
+      algorithm: "RS256",
+      keyid: "kid-1",
+    });
+    await expect(
+      exchangeFirebaseToken(futureAuthTimeToken, settings, store, certsFetch),
+    ).rejects.toMatchObject({
+      status: 401,
+    });
+
     // Wrong issuer must be rejected
     const wrongIssToken = jwt.sign(
       { ...baseClaims, iss: "https://accounts.google.com" },
