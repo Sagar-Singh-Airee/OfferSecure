@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { AppSettings } from "../config.js";
 import {
-  BASE_KNOWN_DOMAINS,
+  DEMO_KNOWN_DOMAINS,
   FREE_EMAIL_DOMAINS,
   MIN_READABLE_EXTRACTION_CHARS,
   SIGNAL_WEIGHTS,
@@ -31,10 +31,10 @@ function isTrustedDomain(domain: string, appStore: AppStore, env: string): boole
   if (registeredCo && registeredCo.domain_verified && !registeredCo.key_revoked) {
     return true;
   }
-  if (BASE_KNOWN_DOMAINS.has(domain)) {
-    return true;
+  if (env === "demo") {
+    return DEMO_KNOWN_DOMAINS.has(domain) || domain === "acme.test";
   }
-  return env !== "production" && domain === "acme.test";
+  return false;
 }
 
 function evaluateDomainSignal(domain: string | null, appStore: AppStore, env: string): Signal {
@@ -141,7 +141,7 @@ function evaluateSignatureSignal(offer: Offer, appStore: AppStore): Signal {
  * Evaluates all deterministic fraud, readability, duplicate LSH, payment-request,
  * and cryptographic signature signals for an uploaded or HR-issued offer.
  */
-export function evaluateOfferSignals(
+function evaluateOfferSignals(
   offer: Offer,
   owner: User,
   appStore: AppStore,

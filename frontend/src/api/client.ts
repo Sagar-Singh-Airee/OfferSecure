@@ -3,7 +3,7 @@ import type { ApiError } from "../types/api";
 // Always use same-origin relative paths unless an external API origin is explicitly set.
 // Ignore stale localhost:8000 defaults from legacy dev configs.
 const rawApiUrl = (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/$/, "");
-export const apiUrl =
+const apiUrl =
   rawApiUrl === "" || rawApiUrl === "http://localhost:8000" || rawApiUrl === "http://127.0.0.1:8000"
     ? ""
     : rawApiUrl;
@@ -150,10 +150,12 @@ export async function downloadProtectedFile(
   path: string,
   token: string,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   let response = await performFetch(path, {
     headers: { Authorization: `Bearer ${token}` },
     credentials: "include",
+    signal,
   });
   if (shouldAttemptRefresh(path, token, response.status)) {
     const refreshedToken = await refreshAccessToken();
@@ -161,6 +163,7 @@ export async function downloadProtectedFile(
       response = await performFetch(path, {
         headers: { Authorization: `Bearer ${refreshedToken}` },
         credentials: "include",
+        signal,
       });
     }
   }

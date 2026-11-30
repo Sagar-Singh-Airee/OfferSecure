@@ -27,7 +27,7 @@ export interface RefreshSession {
   created_at: Date;
 }
 
-export interface ArchivedPublicKey {
+interface ArchivedPublicKey {
   version: number;
   public_key: Buffer;
   revoked: boolean;

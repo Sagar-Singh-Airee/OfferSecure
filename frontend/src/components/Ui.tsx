@@ -78,6 +78,12 @@ export function LoadingSkeleton({ count = 3, label = "Loading…" }: { count?: n
 /**
  * Announces status updates or validation failures using semantic live-region roles (`status` / `alert`).
  */
+const ALERT_VARIANT_META: Record<"info" | "error" | "ok", { cls: string; prefix: string }> = {
+  info: { cls: "alert", prefix: "Note:" },
+  error: { cls: "alert alert--error", prefix: "Action needed:" },
+  ok: { cls: "alert alert--ok", prefix: "Confirmed:" },
+};
+
 export function Alert({
   message,
   variant = "info",
@@ -85,9 +91,7 @@ export function Alert({
   message: string;
   variant?: "info" | "error" | "ok";
 }): JSX.Element {
-  const cls =
-    variant === "error" ? "alert alert--error" : variant === "ok" ? "alert alert--ok" : "alert";
-  const prefix = variant === "error" ? "Action needed:" : variant === "ok" ? "Confirmed:" : "Note:";
+  const { cls, prefix } = ALERT_VARIANT_META[variant];
   return (
     <p className={cls} role={variant === "error" ? "alert" : "status"}>
       <span className="alert__prefix">{prefix}</span> {message}

@@ -27,6 +27,12 @@ import { PublicVerifyPage } from "../pages/PublicVerifyPage";
 import { ReportFraudPage } from "../pages/ReportFraudPage";
 import { VerifierWorkspace } from "../pages/VerifierWorkspace";
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
 function renderWithQuery(ui: ReactNode, initialPath = "/"): ReturnType<typeof render> {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -104,7 +110,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
       created_at: new Date().toISOString(),
     }));
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.endsWith("/offers/11111111-1111-1111-1111-111111111111")) {
         return new Response(
           JSON.stringify({
@@ -190,7 +196,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
 
   it("passes axe-core WCAG accessibility checks across all public and role workspaces", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.includes("/verify/")) {
         return new Response(
           JSON.stringify({
@@ -322,7 +328,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
   it("announces validation errors and verification progress via accessible alert/status live regions on CheckOfferPage", async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.endsWith("/offers")) {
         return new Response(JSON.stringify({ id: "off-1", state: "PARSED" }), {
           status: 201,
@@ -384,7 +390,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
   it("renders OfferDetailPage, PublicSharePage, CandidateWorkspace, and VerifierWorkspace cleanly with dynamic document.title and axe checks", async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.includes("/offers/offer-123/signals")) {
         return new Response(
           JSON.stringify({
@@ -527,7 +533,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
   it("supports emergency compromise key rotation toggle in IssuerDashboard", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.endsWith("/issuer/company")) {
         return new Response(
           JSON.stringify({
@@ -583,7 +589,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     const user = userEvent.setup();
     const capturedPayloads: Array<{ fields: Array<{ name: string; mode: string }> }> = [];
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.endsWith("/offers")) {
         return new Response(
           JSON.stringify({
@@ -678,7 +684,7 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
   it("enforces valid lifecycle transitions and aria-pressed queue state in ModeratorDashboard, plus session revocation and logout in AccountSettings", async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = requestUrl(input);
       if (url.endsWith("/moderation/reports")) {
         return new Response(
           JSON.stringify({
@@ -787,8 +793,17 @@ describe("Frontend interactive DOM flows & WCAG accessibility audits", () => {
     const cssPath = path.resolve(process.cwd(), "frontend/src/styles.css");
     const css = fs.readFileSync(cssPath, "utf8");
     const tokens = new Map<string, string>();
-    for (const match of css.matchAll(/(--[a-z-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
-      tokens.set(match[1], match[2]);
+    for (const rawLine of css.split("\n")) {
+      const line = rawLine.trim();
+      if (!line.startsWith("--") || !line.includes(":")) continue;
+      const colonIdx = line.indexOf(":");
+      const name = line.slice(0, colonIdx).trim();
+      const semiIdx = line.indexOf(";", colonIdx);
+      const rawVal = semiIdx === -1 ? line.slice(colonIdx + 1) : line.slice(colonIdx + 1, semiIdx);
+      const value = rawVal.trim();
+      if (/^--[a-z-]+$/.test(name) && /^#[0-9a-fA-F]{6}$/.test(value)) {
+        tokens.set(name, value);
+      }
     }
 
     const luminance = (hex: string): number => {

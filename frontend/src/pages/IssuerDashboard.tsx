@@ -34,54 +34,62 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
   async function onboardCompany(name: string, domain: string): Promise<void> {
     await run(
       "onboard",
-      async () => {
-        const res = await issuerApi.onboardCompany(token, { name, domain });
-        setNotice(
-          `Company ${res.domain} registered with an Ed25519 key. Publish TXT record ${res.dns_txt_record} at ${res.dns_txt_host} to verify.`,
-        );
-        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      ({ signal }) => issuerApi.onboardCompany(token, { name, domain }, signal),
+      {
+        fallback: "Could not onboard company.",
+        onSuccess: async (res) => {
+          setNotice(
+            `Company ${res.domain} registered with an Ed25519 key. Publish TXT record ${res.dns_txt_record} at ${res.dns_txt_host} to verify.`,
+          );
+          await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+        },
       },
-      { fallback: "Could not onboard company." },
     );
   }
 
   async function verifyDomain(simulateDemo: boolean): Promise<void> {
     await run(
       simulateDemo ? "verify-demo" : "verify-dns",
-      async () => {
-        const res = await issuerApi.verifyDomain(token, simulateDemo);
-        setNotice(res.note);
-        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      ({ signal }) => issuerApi.verifyDomain(token, simulateDemo, signal),
+      {
+        fallback: "Domain verification failed.",
+        onSuccess: async (res) => {
+          setNotice(res.note);
+          await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+        },
       },
-      { fallback: "Domain verification failed." },
     );
   }
 
   async function rotateKey(revokePrevious: boolean): Promise<void> {
     await run(
       "rotate-key",
-      async () => {
-        const res = await issuerApi.rotateKey(token, revokePrevious);
-        setNotice(
-          res.revoke_previous
-            ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
-            : `Rotated company Ed25519 signing key to version v${res.key_version}. Prior issued offers remain valid.`,
-        );
-        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      ({ signal }) => issuerApi.rotateKey(token, revokePrevious, signal),
+      {
+        fallback: "Could not rotate key.",
+        onSuccess: async (res) => {
+          setNotice(
+            res.revoke_previous
+              ? `Emergency rotation complete (v${res.key_version}). All prior signing keys were revoked.`
+              : `Rotated company Ed25519 signing key to version v${res.key_version}. Prior issued offers remain valid.`,
+          );
+          await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+        },
       },
-      { fallback: "Could not rotate key." },
     );
   }
 
   async function revokeKey(): Promise<void> {
     await run(
       "revoke-key",
-      async () => {
-        await issuerApi.revokeKey(token);
-        setNotice("Company Ed25519 signing key revoked permanently.");
-        await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+      ({ signal }) => issuerApi.revokeKey(token, signal),
+      {
+        fallback: "Could not revoke key.",
+        onSuccess: async () => {
+          setNotice("Company Ed25519 signing key revoked permanently.");
+          await cache.invalidateQueries({ queryKey: ["issuer-company"] });
+        },
       },
-      { fallback: "Could not revoke key." },
     );
   }
 
@@ -90,39 +98,48 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
     setVerifyUrl("");
     await run(
       "issue",
-      async () => {
-        const res = await issuerApi.issueOffer(token, {
-          candidate_user_id: candidateId.trim(),
-          title,
-          base_minor: Number(baseMinor),
-          currency,
-        });
-        setVerifyUrl(`${window.location.origin}${res.verify_path}`);
-        setNotice(`Signed offer issued (${res.id.slice(0, 8)}).`);
-        setTitle("");
-        setBaseMinor("");
-        await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+      ({ signal }) =>
+        issuerApi.issueOffer(
+          token,
+          {
+            candidate_user_id: candidateId.trim(),
+            title,
+            base_minor: Number(baseMinor),
+            currency,
+          },
+          signal,
+        ),
+      {
+        fallback: "Could not issue the offer.",
+        onSuccess: async (res) => {
+          setVerifyUrl(`${window.location.origin}${res.verify_path}`);
+          setNotice(`Signed offer issued (${res.id.slice(0, 8)}).`);
+          setTitle("");
+          setBaseMinor("");
+          await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+        },
       },
-      { fallback: "Could not issue the offer." },
     );
   }
 
   async function revokeOffer(offerId: string): Promise<void> {
     await run(
       `revoke:${offerId}`,
-      async () => {
-        await issuerApi.revokeOffer(token, offerId);
-        setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
-        await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+      ({ signal }) => issuerApi.revokeOffer(token, offerId, signal),
+      {
+        fallback: "Could not revoke offer.",
+        onSuccess: async () => {
+          setNotice(`Issued offer ${offerId.slice(0, 8)} revoked immediately.`);
+          await cache.invalidateQueries({ queryKey: ["issued-offers"] });
+        },
       },
-      { fallback: "Could not revoke offer." },
     );
   }
 
   async function downloadArtifact(offerId: string, kind: "pdf" | "qr"): Promise<void> {
     await run(
       `${kind}:${offerId}`,
-      () => issuerApi.downloadArtifact(token, offerId, kind),
+      ({ signal }) => issuerApi.downloadArtifact(token, offerId, kind, signal),
       { fallback: "Download failed.", keepNotice: true },
     );
   }

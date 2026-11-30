@@ -8,22 +8,17 @@ export const ROLES = [
 
 export type Role = (typeof ROLES)[number];
 
-export const OFFER_STATES = [
-  "UPLOADED",
-  "PARSED",
-  "VERIFIED",
-  "FLAGGED",
-  "FAILED",
-  "REVOKED",
-] as const;
+export type OfferState =
+  | "UPLOADED"
+  | "PARSED"
+  | "VERIFIED"
+  | "FLAGGED"
+  | "FAILED"
+  | "REVOKED";
 
-export type OfferState = (typeof OFFER_STATES)[number];
+export type TrustLevel = "GREEN" | "YELLOW" | "RED";
 
-export const TRUST_LEVELS = ["GREEN", "YELLOW", "RED"] as const;
-export type TrustLevel = (typeof TRUST_LEVELS)[number];
-
-export const CONSENT_STATES = ["ACTIVE", "REVOKED", "EXPIRED"] as const;
-export type ConsentState = (typeof CONSENT_STATES)[number];
+export type ConsentState = "ACTIVE" | "REVOKED" | "EXPIRED";
 
 export const BLACKLIST_STATES = [
   "REPORTED",
@@ -39,8 +34,7 @@ export const BLACKLIST_STATES = [
 
 export type BlacklistState = (typeof BLACKLIST_STATES)[number];
 
-export const SIGNAL_LEVELS = ["POSITIVE", "NEUTRAL", "RISK", "HARD_RED_FLAG"] as const;
-export type SignalLevel = (typeof SIGNAL_LEVELS)[number];
+export type SignalLevel = "POSITIVE" | "NEUTRAL" | "RISK" | "HARD_RED_FLAG";
 
 export const CURRENCIES = ["INR", "USD", "EUR", "GBP"] as const;
 export type Currency = (typeof CURRENCIES)[number];
@@ -77,7 +71,7 @@ export const BLACKLIST_TRANSITIONS: Record<BlacklistState, readonly BlacklistSta
   REMOVED: [],
 };
 
-export const MS_PER_SECOND = 1000;
+const MS_PER_SECOND = 1000;
 export const MS_PER_MINUTE = 60 * MS_PER_SECOND;
 export const MS_PER_DAY = 86_400 * MS_PER_SECOND;
 export const UPLOAD_MAX_BYTES = 5 * 1024 * 1024;

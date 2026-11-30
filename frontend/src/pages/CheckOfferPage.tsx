@@ -79,22 +79,29 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
     setSignals([]);
     await run(
       "assess",
-      async () => {
-        setNotice("Uploading and validating document bytes…");
-        const created = await offersApi.upload(token, file);
-        if (epoch !== epochRef.current) return;
+      async ({ signal, isCurrent }) => {
+        if (isCurrent()) {
+          setNotice("Uploading and validating document bytes…");
+        }
+        const created = await offersApi.upload(token, file, signal);
+        if (!isCurrent() || epoch !== epochRef.current) return null;
         setNotice("Evaluating deterministic risk signals…");
-        const result = await offersApi.verify(token, created.id);
-        if (epoch !== epochRef.current) return;
-        const breakdown = await offersApi.getSignals(token, created.id).catch(() => null);
-        if (epoch !== epochRef.current) return;
-        setOfferId(created.id);
-        setAssessment(result);
-        setSignals(breakdown?.signals ?? []);
-        setNotice("Assessment complete. Inspect the signal breakdown alongside.");
-        await cache.invalidateQueries({ queryKey: ["offers"] });
+        const result = await offersApi.verify(token, created.id, signal);
+        if (!isCurrent() || epoch !== epochRef.current) return null;
+        const breakdown = await offersApi.getSignals(token, created.id, signal).catch(() => null);
+        return { id: created.id, result, signals: breakdown?.signals ?? [] };
       },
-      { fallback: "Unable to assess this offer." },
+      {
+        fallback: "Unable to assess this offer.",
+        onSuccess: async (payload) => {
+          if (!payload || epoch !== epochRef.current) return;
+          setOfferId(payload.id);
+          setAssessment(payload.result);
+          setSignals(payload.signals);
+          setNotice("Assessment complete. Inspect the signal breakdown alongside.");
+          await cache.invalidateQueries({ queryKey: ["offers"] });
+        },
+      },
     );
   }
 
@@ -104,12 +111,15 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
     setAiText("");
     await run(
       "ai",
-      async () => {
-        const result = await offersApi.explainWithAi(token, offerId);
-        if (epoch !== epochRef.current) return;
-        setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
+      ({ signal }) => offersApi.explainWithAi(token, offerId, signal),
+      {
+        fallback: "AI explanation is unavailable.",
+        keepNotice: true,
+        onSuccess: (result) => {
+          if (epoch !== epochRef.current) return;
+          setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
+        },
       },
-      { fallback: "AI explanation is unavailable.", keepNotice: true },
     );
   }
 

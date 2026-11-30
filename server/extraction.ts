@@ -1,8 +1,8 @@
 import path from "node:path";
 import { ALLOWED_UPLOAD_EXTENSIONS, BLOCKED_JSON_KEYS, FREE_EMAIL_DOMAINS } from "./constants.js";
-export { extractOfferText, validateUpload, type ExtractedDocument } from "./extraction/documentDecoder.js";
+export { extractOfferText, validateUpload } from "./extraction/documentDecoder.js";
 
-export interface ParsedAmount {
+interface ParsedAmount {
   minor_units: number | null;
   currency: string | null;
   confidence: number;
@@ -22,12 +22,109 @@ const CURRENCIES: Record<string, string> = {
   gbp: "GBP",
 };
 
-const AMOUNT_RE =
-  /(?<currency>₹|rs\.?|inr|\$|usd|€|eur|£|gbp)?\s*(?<amount>\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?<unit>lakh|lakhs|lpa|crore|crores)?/i;
+const AMOUNT_NUMBER_RE = /\d+(?:,\d{2,3})*(?:\.\d{1,2})?/;
+const CURRENCY_PREFIX_RE = /(?:₹|\$|€|£|\b(?:rs\.?|inr|usd|eur|gbp))$/i;
+const UNIT_SUFFIX_RE = /^(lakh|lakhs|lpa|crore|crores)\b/i;
 
-const DATE_VALUE_GROUP = "([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}\\s+[A-Za-z]{3,9}\\s+[0-9]{4})";
-const PAYMENT_SCAM_RE =
-  /\b(?:registration\s+fee|security\s+deposit|pay\s+to\s+confirm|processing\s+charge|refundable\s+deposit|joining\s+fee|training\s+fee|equipment\s+fee)\b/i;
+const DATE_VALUE_RE = /^(\d{4}-\d{2}-\d{2}|\d{1,2} [a-z]{3,9} \d{4})/i;
+const PAYMENT_SCAM_PHRASES = [
+  "registration fee",
+  "security deposit",
+  "pay to confirm",
+  "processing charge",
+  "refundable deposit",
+  "joining fee",
+  "training fee",
+  "equipment fee",
+] as const;
+
+const SENDER_EMAIL_LABELS = new Set(["from", "sender", "contact", "hr", "recruiter", "issued by"]);
+const EMPLOYER_LABELS = new Set(["employer", "company", "organization"]);
+const CANDIDATE_LABELS = new Set(["candidate", "candidate name", "offered to", "name"]);
+const DESIGNATION_LABELS = new Set(["designation", "role", "position", "title", "job title"]);
+const EQUITY_LABELS = new Set(["equity", "esop", "rsu", "stock options"]);
+const ISSUE_DATE_LABELS = new Set(["issue date", "date of offer", "date", "dated"]);
+const JOINING_DATE_LABELS = new Set(["joining date", "start date", "doj"]);
+
+function hasPaymentScamLanguage(text: string): boolean {
+  const normalized = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
+  return PAYMENT_SCAM_PHRASES.some((phrase) => normalized.includes(` ${phrase} `));
+}
+
+function resolveUnitMultiplier(unit: string): number {
+  if (unit === "lakh" || unit === "lakhs" || unit === "lpa") {
+    return 100_000;
+  }
+  if (unit === "crore" || unit === "crores") {
+    return 10_000_000;
+  }
+  return 1;
+}
+
+function resolveCurrencyConfidence(rawCurrency: string, defaultCurrency: string | null): number {
+  if (rawCurrency) return 0.98;
+  if (defaultCurrency) return 0.6;
+  return 0.35;
+}
+
+function trimEdgePunctuation(raw: string): string {
+  const isTrimChar = (ch: string): boolean =>
+    ch === " " || ch === ":" || ch === "," || ch === "\t" || ch === "\r" || ch === "-";
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isTrimChar(raw[start])) start += 1;
+  while (end > start && isTrimChar(raw[end - 1])) end -= 1;
+  return raw.slice(start, end);
+}
+
+function extractEmailDomainsFromLine(line: string): string[] {
+  const domains: string[] = [];
+  const tokens = line.toLowerCase().split(/[\s<>,;()"'[\]]+/);
+  for (const token of tokens) {
+    const atIdx = token.indexOf("@");
+    if (atIdx <= 0 || atIdx === token.length - 1) continue;
+    const domain = token.slice(atIdx + 1);
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)) {
+      domains.push(domain);
+    }
+  }
+  return domains;
+}
+
+function findLabeledLineValue(lines: readonly string[], labels: ReadonlySet<string>): string | null {
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const sepMatch = /^([a-z ]{2,24})[ \t]{0,4}[:-](.+)$/i.exec(trimmed);
+    if (!sepMatch) continue;
+    const label = sepMatch[1].trim().toLowerCase();
+    if (!labels.has(label)) continue;
+    const cleaned = trimEdgePunctuation(sepMatch[2]);
+    if (cleaned) {
+      return cleaned.slice(0, 120);
+    }
+  }
+  return null;
+}
+
+function extractDateFromLabeledLines(lines: readonly string[], labels: ReadonlySet<string>): string | null {
+  const value = findLabeledLineValue(lines, labels);
+  if (!value) return null;
+  const collapsed = value.replace(/[ \t]+/g, " ");
+  const dateMatch = DATE_VALUE_RE.exec(collapsed);
+  return dateMatch?.[1] ?? null;
+}
+
+function extractDearCandidateName(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    const match = /^dear[ \t]+([a-z][a-z .'-]{1,60})$/i.exec(line.trim());
+    if (!match?.[1]) continue;
+    const cleaned = trimEdgePunctuation(match[1]);
+    if (cleaned) {
+      return cleaned.slice(0, 120);
+    }
+  }
+  return null;
+}
 
 /**
  * Parses a JSON object safely without prototype-pollution risk from untrusted keys.
@@ -66,38 +163,31 @@ export function safeExtension(filename: string): string {
  * supporting Indian (lakh/crore) and international multipliers.
  */
 export function parseAmount(value: string, defaultCurrency: string | null = null): ParsedAmount {
-  const match = AMOUNT_RE.exec(value);
-  if (!match || !match.groups) {
+  const normalized = value.replace(/[ \t]+/g, " ");
+  const match = AMOUNT_NUMBER_RE.exec(normalized);
+  if (!match) {
     return { minor_units: null, currency: null, confidence: 0.0, reason: "No amount found" };
   }
-  const numericStr = match.groups.amount.replace(/,/g, "");
+  const numericStr = match[0].replace(/,/g, "");
   const numeric = Number(numericStr);
   if (!Number.isFinite(numeric)) {
     return { minor_units: null, currency: null, confidence: 0.0, reason: "Invalid numeric amount" };
   }
-  const unit = (match.groups.unit || "").toLowerCase();
-  const multiplier =
-    unit === "lakh" || unit === "lakhs" || unit === "lpa"
-      ? 100_000
-      : unit === "crore" || unit === "crores"
-        ? 10_000_000
-        : 1;
-  const rawCurrency = (match.groups.currency || "").toLowerCase();
+  const prefix = normalized.slice(0, match.index).trimEnd();
+  const suffix = normalized.slice(match.index + match[0].length).trimStart();
+  const currencyMatch = CURRENCY_PREFIX_RE.exec(prefix);
+  const unitMatch = UNIT_SUFFIX_RE.exec(suffix);
+  const unit = (unitMatch?.[1] ?? "").toLowerCase();
+  const multiplier = resolveUnitMultiplier(unit);
+  const rawCurrency = (currencyMatch?.[0] ?? "").toLowerCase();
   const currency = CURRENCIES[rawCurrency] ?? defaultCurrency;
-  const confidence = rawCurrency ? 0.98 : defaultCurrency ? 0.6 : 0.35;
+  const confidence = resolveCurrencyConfidence(rawCurrency, defaultCurrency);
   return {
     minor_units: Math.round(numeric * multiplier * 100),
     currency,
     confidence,
     reason: currency ? null : "Currency ambiguous",
   };
-}
-
-function extractLineField(text: string, pattern: RegExp): string | null {
-  const match = pattern.exec(text);
-  if (!match || !match[1]) return null;
-  const cleaned = match[1].replace(/^[ :,\t\r-]+|[ :,\t\r-]+$/g, "");
-  return cleaned ? cleaned.slice(0, 120) : null;
 }
 
 function extractCompensationFields(text: string): {
@@ -107,9 +197,9 @@ function extractCompensationFields(text: string): {
 } {
   const salaryMatch = /(?:salary|ctc|base)[^\n]{0,40}/i.exec(text);
   const salary = parseAmount(salaryMatch ? salaryMatch[0] : "");
-  const bonusMatch = /(?:annual\s+bonus|performance\s+bonus|bonus)[^\n]{0,40}/i.exec(text);
+  const bonusMatch = /(?:annual[ \t]+bonus|performance[ \t]+bonus|bonus)[^\n]{0,40}/i.exec(text);
   const bonus = bonusMatch ? parseAmount(bonusMatch[0]) : null;
-  const joiningMatch = /(?:joining\s+bonus|sign[- ]?on\s+bonus)[^\n]{0,40}/i.exec(text);
+  const joiningMatch = /(?:joining[ \t]+bonus|sign[- ]?on[ \t]+bonus)[^\n]{0,40}/i.exec(text);
   const joiningBonus = joiningMatch ? parseAmount(joiningMatch[0]) : null;
   return {
     salary,
@@ -132,14 +222,19 @@ function collectMissingFields(params: {
   return missing;
 }
 
-function selectSenderEmailDomain(text: string): string | null {
-  const labeledMatch = /^(?:from|sender|contact|hr|recruiter|issued\s+by)\s*[:-]\s*[^\n]*?@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/im.exec(text);
-  if (labeledMatch?.[1]) {
-    return labeledMatch[1].toLowerCase();
+function selectSenderEmailDomain(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    const val = findLabeledLineValue([line], SENDER_EMAIL_LABELS);
+    if (!val) continue;
+    const labeledDomains = extractEmailDomainsFromLine(val);
+    if (labeledDomains.length > 0) {
+      return labeledDomains[0];
+    }
   }
-  const domains = Array.from(text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g))
-    .map((m) => m[1]?.toLowerCase())
-    .filter((d): d is string => Boolean(d));
+  const domains: string[] = [];
+  for (const line of lines) {
+    domains.push(...extractEmailDomainsFromLine(line));
+  }
   if (domains.length === 0) return null;
   // Prefer a corporate domain when a letter lists both the candidate's personal email and company HR contact.
   return domains.find((d) => !FREE_EMAIL_DOMAINS.has(d)) ?? domains[0];
@@ -150,19 +245,18 @@ function selectSenderEmailDomain(text: string): string | null {
  * dates, equity, sender domain, and upfront-fee scam indicators) from extracted text.
  */
 export function parsedFields(text: string): Record<string, unknown> {
+  const lines = text.split(/\r?\n/);
   const { salary, bonusMinor, joiningBonusMinor } = extractCompensationFields(text);
-  const emailDomain = selectSenderEmailDomain(text);
-  const explicitEmployer = extractLineField(text, /^(?:employer|company|organization)\s*[:-]\s*(.+)$/im);
+  const emailDomain = selectSenderEmailDomain(lines);
+  const explicitEmployer = findLabeledLineValue(lines, EMPLOYER_LABELS);
   const domainRoot = emailDomain?.split(".")[0];
   const employer = explicitEmployer ?? (domainRoot ? domainRoot.charAt(0).toUpperCase() + domainRoot.slice(1) : null);
 
-  const candidateName =
-    extractLineField(text, /^(?:candidate(?:\s+name)?|offered\s+to|name)\s*[:-]\s*(.+)$/im) ??
-    extractLineField(text, /^dear\s+([A-Za-z][A-Za-z .'-]{1,60}),?$/im);
-  const designation = extractLineField(text, /^(?:designation|role|position|title|job\s+title)\s*[:-]\s*(.+)$/im);
-  const equity = extractLineField(text, /^(?:equity|esop|rsu|stock\s+options)\s*[:-]\s*(.+)$/im);
-  const issueDate = extractLineField(text, new RegExp(`(?:issue\\s+date|date\\s+of\\s+offer|dated?)\\s*[:-]\\s*${DATE_VALUE_GROUP}`, "im"));
-  const joiningDate = extractLineField(text, new RegExp(`(?:joining\\s+date|start\\s+date|doj)\\s*[:-]\\s*${DATE_VALUE_GROUP}`, "im"));
+  const candidateName = findLabeledLineValue(lines, CANDIDATE_LABELS) ?? extractDearCandidateName(lines);
+  const designation = findLabeledLineValue(lines, DESIGNATION_LABELS);
+  const equity = findLabeledLineValue(lines, EQUITY_LABELS);
+  const issueDate = extractDateFromLabeledLines(lines, ISSUE_DATE_LABELS);
+  const joiningDate = extractDateFromLabeledLines(lines, JOINING_DATE_LABELS);
 
   const result: Record<string, unknown> = {
     base_minor: salary.minor_units,
@@ -170,7 +264,7 @@ export function parsedFields(text: string): Record<string, unknown> {
     confidence: salary.confidence,
     unparseable_reason: salary.reason,
     email_domain: emailDomain,
-    payment_language: PAYMENT_SCAM_RE.test(text),
+    payment_language: hasPaymentScamLanguage(text),
     employer,
     candidate_name: candidateName,
     designation,

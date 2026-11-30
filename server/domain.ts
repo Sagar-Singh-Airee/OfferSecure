@@ -31,7 +31,6 @@ export type {
   ConsentState,
   OfferState,
   Role,
-  SignalLevel,
   TrustLevel,
 };
 
@@ -61,6 +60,13 @@ export interface BlacklistGates {
  * Aggregates weighted fraud and integrity signals into a bounded [0, 100] risk score
  * and Green/Yellow/Red trust classification. Any HARD_RED_FLAG forces RED immediately.
  */
+function resolveTrustLevel(hardFlag: boolean, boundedScore: number, signed: boolean): TrustLevel {
+  if (hardFlag || boundedScore >= RED_RISK_THRESHOLD) {
+    return "RED";
+  }
+  return signed ? "GREEN" : "YELLOW";
+}
+
 export function assess(signals: Signal[]): Assessment {
   let score = 0;
   for (const signal of signals) {
@@ -73,8 +79,7 @@ export function assess(signals: Signal[]): Assessment {
   const bounded = Math.max(RISK_SCORE_MIN, Math.min(RISK_SCORE_MAX, score));
   const hardFlag = signals.some((s) => s.level === "HARD_RED_FLAG");
   const signed = signals.some((s) => s.name === "issuer_signature" && s.level === "POSITIVE");
-  const trustLevel: TrustLevel =
-    hardFlag || bounded >= RED_RISK_THRESHOLD ? "RED" : signed ? "GREEN" : "YELLOW";
+  const trustLevel = resolveTrustLevel(hardFlag, bounded, signed);
   const reasons = signals.filter((s) => s.level !== "NEUTRAL").map((s) => s.explanation);
   return { risk_score: bounded, trust_level: trustLevel, reasons };
 }
@@ -136,11 +141,8 @@ export {
   safeExtension,
   safeParseJsonObject,
   validateUpload,
-  type ExtractedDocument,
-  type ParsedAmount,
 } from "./extraction.js";
 export {
-  canonicalizeText,
   hammingDistance,
   lshBands,
   sha256Fingerprint,

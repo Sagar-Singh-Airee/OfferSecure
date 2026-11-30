@@ -20,6 +20,15 @@ import {
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { toErrorMessage } from "../utils/format";
 
+function auditStatusText(audit: AuditVerification | null): string {
+  if (!audit) {
+    return "Verify hash-chain integrity across all moderation decisions.";
+  }
+  return audit.valid
+    ? `Verified ${audit.checked} audit entries with zero tampering.`
+    : `Integrity failure at audit ID ${audit.first_broken_id}.`;
+}
+
 function AuditChainBanner({
   audit,
   busy,
@@ -29,11 +38,7 @@ function AuditChainBanner({
   busy: boolean;
   onVerify: () => void;
 }): JSX.Element {
-  const statusText = !audit
-    ? "Verify hash-chain integrity across all moderation decisions."
-    : audit.valid
-      ? `Verified ${audit.checked} audit entries with zero tampering.`
-      : `Integrity failure at audit ID ${audit.first_broken_id}.`;
+  const statusText = auditStatusText(audit);
 
   return (
     <section className="panel">
@@ -243,33 +248,45 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
   async function applyTransition(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     if (!selectedId) return;
+    const reportId = selectedId;
     await run(
       "transition",
-      async () => {
-        const res = await fraudApi.transitionModerationReport(token, selectedId, {
-          target: effectiveTarget,
-          rationale: rationale.trim(),
-          evidence_verified: evidenceVerified,
-        });
-        setNotice(`Report ${res.id.slice(0, 8)} moved to ${res.status}.`);
-        setRationale("");
-        await Promise.all([
-          cache.invalidateQueries({ queryKey: ["moderation-queue"] }),
-          cache.invalidateQueries({ queryKey: ["moderation-detail", selectedId] }),
-        ]);
+      ({ signal }) =>
+        fraudApi.transitionModerationReport(
+          token,
+          reportId,
+          {
+            target: effectiveTarget,
+            rationale: rationale.trim(),
+            evidence_verified: evidenceVerified,
+          },
+          signal,
+        ),
+      {
+        fallback: "Could not apply moderation transition.",
+        onSuccess: async (res) => {
+          setNotice(`Report ${res.id.slice(0, 8)} moved to ${res.status}.`);
+          setRationale("");
+          await Promise.all([
+            cache.invalidateQueries({ queryKey: ["moderation-queue"] }),
+            cache.invalidateQueries({ queryKey: ["moderation-detail", reportId] }),
+          ]);
+        },
       },
-      { fallback: "Could not apply moderation transition." },
     );
   }
 
   async function verifyAudit(): Promise<void> {
     await run(
       "audit",
-      async () => {
-        const res = await fraudApi.verifyAuditChain(token);
-        setAudit(res);
+      ({ signal }) => fraudApi.verifyAuditChain(token, signal),
+      {
+        fallback: "Audit check failed.",
+        keepNotice: true,
+        onSuccess: (res) => {
+          setAudit(res);
+        },
       },
-      { fallback: "Audit check failed.", keepNotice: true },
     );
   }
 

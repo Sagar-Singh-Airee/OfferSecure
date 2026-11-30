@@ -269,17 +269,29 @@ function placeFunctionModules(isFunc: boolean[][], base: boolean[][], spec: QrVe
   placeVersionInfo(isFunc, base, spec.version, size);
 }
 
+function getDataColumnPairs(size: number): number[] {
+  const columns: number[] = [];
+  let right = size - 1;
+  while (right >= 1) {
+    if (right === 6) {
+      right -= 1;
+    }
+    columns.push(right);
+    right -= 2;
+  }
+  return columns;
+}
+
 function placeDataBits(isFunc: boolean[][], base: boolean[][], size: number, codewords: Uint8Array): void {
   let bitIdx = 0;
   const totalBits = codewords.length * 8;
-  for (let right = size - 1; right >= 1; right -= 2) {
-    if (right === 6) right = 5;
+  for (const right of getDataColumnPairs(size)) {
+    const upward = ((right + 1) & 2) === 0;
     for (let vert = 0; vert < size; vert += 1) {
-      const upward = ((right + 1) & 2) === 0;
       const r = upward ? size - 1 - vert : vert;
-      for (let j = 0; j < 2; j += 1) {
+      for (let j = 0; j < 2 && bitIdx < totalBits; j += 1) {
         const c = right - j;
-        if (!isFunc[r][c] && bitIdx < totalBits) {
+        if (!isFunc[r][c]) {
           base[r][c] = Boolean((codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1);
           bitIdx += 1;
         }
@@ -334,22 +346,31 @@ function applyMaskAndFormat(base: boolean[][], isFunc: boolean[][], size: number
   return grid;
 }
 
+function readLineModule(grid: boolean[][], outer: number, inner: number, horizontal: boolean): boolean {
+  return horizontal ? grid[outer][inner] : grid[inner][outer];
+}
+
+function scoreSingleLineRun(grid: boolean[][], size: number, outer: number, horizontal: boolean): number {
+  let score = 0;
+  let runStart = 0;
+  let prev = readLineModule(grid, outer, 0, horizontal);
+  for (let inner = 1; inner < size; inner += 1) {
+    const curr = readLineModule(grid, outer, inner, horizontal);
+    if (curr !== prev) {
+      const runLen = inner - runStart;
+      if (runLen >= 5) score += 3 + (runLen - 5);
+      runStart = inner;
+      prev = curr;
+    }
+  }
+  const finalRun = size - runStart;
+  return finalRun >= 5 ? score + 3 + (finalRun - 5) : score;
+}
+
 function scoreLineRuns(grid: boolean[][], size: number, horizontal: boolean): number {
   let score = 0;
   for (let outer = 0; outer < size; outer += 1) {
-    let runLen = 1;
-    let prev = horizontal ? grid[outer][0] : grid[0][outer];
-    for (let inner = 1; inner < size; inner += 1) {
-      const curr = horizontal ? grid[outer][inner] : grid[inner][outer];
-      if (curr === prev) {
-        runLen += 1;
-      } else {
-        if (runLen >= 5) score += 3 + (runLen - 5);
-        runLen = 1;
-        prev = curr;
-      }
-    }
-    if (runLen >= 5) score += 3 + (runLen - 5);
+    score += scoreSingleLineRun(grid, size, outer, horizontal);
   }
   return score;
 }

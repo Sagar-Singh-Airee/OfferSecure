@@ -1,0 +1,20 @@
+{
+  "threshold": 5,
+  "minLines": 5,
+  "minTokens": 50,
+  "reporters": ["console"],
+  "path": [
+    "server.ts",
+    "server",
+    "shared",
+    "frontend/src"
+  ],
+  "ignore": [
+    "**/__tests__/**",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/dist/**",
+    "**/node_modules/**"
+  ],
+  "gitignore": true
+}

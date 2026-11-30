@@ -1,6 +1,6 @@
 import type { AppSettings } from "./config.js";
 
-export type OcrStatus = "NOT_NEEDED" | "COMPLETED" | "UNAVAILABLE" | "FAILED";
+type OcrStatus = "NOT_NEEDED" | "COMPLETED" | "UNAVAILABLE" | "FAILED";
 
 export interface OcrResult {
   text: string;

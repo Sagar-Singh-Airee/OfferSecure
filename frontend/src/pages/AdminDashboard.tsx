@@ -136,6 +136,11 @@ function AdminCompaniesPanel({
  * System Administrator governance console for RBAC provisioning, company signing key
  * emergency revocation, and SHA-256 audit log chain verification.
  */
+function formatAuditSummary(auditResult: AuditVerification | null): string {
+  if (!auditResult) return "Unchecked";
+  return auditResult.valid ? `Valid (${auditResult.checked})` : "Broken";
+}
+
 export function AdminDashboard({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const [roleDrafts, setRoleDrafts] = useState<Record<string, Role>>({});
@@ -156,52 +161,55 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
     const nextRole = roleDrafts[userId] ?? currentRole;
     await run(
       `role:${userId}`,
-      async () => {
-        const updated = await adminApi.updateUserRole(token, userId, nextRole);
-        setNotice(`Updated user ${updated.id.slice(0, 8)} to ${updated.role}.`);
-        setRoleDrafts((prev) => {
-          const { [userId]: _removed, ...rest } = prev;
-          return rest;
-        });
-        await cache.invalidateQueries({ queryKey: ["admin-users"] });
+      ({ signal }) => adminApi.updateUserRole(token, userId, nextRole, signal),
+      {
+        fallback: "Could not update user role.",
+        onSuccess: async (updated) => {
+          setNotice(`Updated user ${updated.id.slice(0, 8)} to ${updated.role}.`);
+          setRoleDrafts((prev) => {
+            const next = { ...prev };
+            delete next[userId];
+            return next;
+          });
+          await cache.invalidateQueries({ queryKey: ["admin-users"] });
+        },
       },
-      { fallback: "Could not update user role." },
     );
   }
 
   async function revokeCompanyKey(companyId: string, name: string): Promise<void> {
     await run(
       `key:${companyId}`,
-      async () => {
-        await adminApi.revokeCompanyKey(token, companyId);
-        setNotice(`Revoked Ed25519 signing key for ${name}.`);
-        await cache.invalidateQueries({ queryKey: ["admin-companies"] });
+      ({ signal }) => adminApi.revokeCompanyKey(token, companyId, signal),
+      {
+        fallback: "Could not revoke company key.",
+        onSuccess: async () => {
+          setNotice(`Revoked Ed25519 signing key for ${name}.`);
+          await cache.invalidateQueries({ queryKey: ["admin-companies"] });
+        },
       },
-      { fallback: "Could not revoke company key." },
     );
   }
 
   async function verifyAuditChain(): Promise<void> {
     await run(
       "audit",
-      async () => {
-        const res = await fraudApi.verifyAuditChain(token);
-        setAuditResult(res);
-        setNotice(
-          res.valid
-            ? `Audit hash chain verified across ${res.checked} records.`
-            : `Audit chain break detected at record ${res.first_broken_id}.`,
-        );
+      ({ signal }) => fraudApi.verifyAuditChain(token, signal),
+      {
+        fallback: "Could not verify audit chain.",
+        onSuccess: (res) => {
+          setAuditResult(res);
+          setNotice(
+            res.valid
+              ? `Audit hash chain verified across ${res.checked} records.`
+              : `Audit chain break detected at record ${res.first_broken_id}.`,
+          );
+        },
       },
-      { fallback: "Could not verify audit chain." },
     );
   }
 
-  const auditSummary = auditResult
-    ? auditResult.valid
-      ? `Valid (${auditResult.checked})`
-      : "Broken"
-    : "Unchecked";
+  const auditSummary = formatAuditSummary(auditResult);
 
   return (
     <Page

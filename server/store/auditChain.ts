@@ -6,7 +6,7 @@ const GENESIS_HASH = "0".repeat(64);
 /**
  * Produces deterministic canonical JSON with lexicographically ordered payload keys.
  */
-export function canonicalAuditPayload(
+function canonicalAuditPayload(
   eventType: string,
   actorId: string | null,
   payload: Record<string, string>,
@@ -25,7 +25,7 @@ export function canonicalAuditPayload(
 /**
  * Computes the chained SHA-256 digest linking the previous row hash and canonical event body.
  */
-export function computeAuditHash(previousHash: string, canonicalPayload: string): string {
+function computeAuditHash(previousHash: string, canonicalPayload: string): string {
   return sha256Hex(previousHash + canonicalPayload);
 }
 

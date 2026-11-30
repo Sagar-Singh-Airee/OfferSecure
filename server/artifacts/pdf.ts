@@ -2,7 +2,7 @@ function pdfEscape(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, "?").replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
 
-export interface OfferPdfParams {
+interface OfferPdfParams {
   companyName: string;
   title: string;
   currency: string;
@@ -22,11 +22,12 @@ export function renderOfferPdf(params: OfferPdfParams): Buffer {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  const baseLine = `Base Compensation: ${params.currency} ${major}`;
   const lines = [
     "BT /F1 18 Tf 54 740 Td (OfferSecure Verified Offer Record) Tj ET",
     `BT /F1 11 Tf 54 714 Td (${pdfEscape("Issuing Organization: " + params.companyName)}) Tj ET`,
     `BT /F1 11 Tf 54 694 Td (${pdfEscape("Position / Title: " + params.title)}) Tj ET`,
-    `BT /F1 11 Tf 54 674 Td (${pdfEscape(`Base Compensation: ${params.currency} ${major}`)}) Tj ET`,
+    `BT /F1 11 Tf 54 674 Td (${pdfEscape(baseLine)}) Tj ET`,
     `BT /F1 11 Tf 54 654 Td (${pdfEscape("Issued Date: " + params.issuedAt)}) Tj ET`,
     `BT /F1 11 Tf 54 634 Td (${pdfEscape("Offer Status: " + params.status)}) Tj ET`,
     `BT /F1 11 Tf 54 614 Td (${pdfEscape("Public Verification ID: " + params.publicId)}) Tj ET`,

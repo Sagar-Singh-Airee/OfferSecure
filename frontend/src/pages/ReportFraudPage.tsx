@@ -36,12 +36,14 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
     }
     await run(
       `appeal:${reportId}`,
-      async () => {
-        const updated = await fraudApi.appealReport(token, reportId, rationale);
-        setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
-        await cache.invalidateQueries({ queryKey: ["my-reports"] });
+      ({ signal }) => fraudApi.appealReport(token, reportId, rationale, signal),
+      {
+        fallback: "Could not submit appeal.",
+        onSuccess: async (updated) => {
+          setNotice(`Appeal submitted for report ${updated.id.slice(0, 8)} (${updated.status}).`);
+          await cache.invalidateQueries({ queryKey: ["my-reports"] });
+        },
       },
-      { fallback: "Could not submit appeal." },
     );
   }
 
@@ -49,23 +51,30 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
     event.preventDefault();
     await run(
       "report",
-      async () => {
-        const result = await fraudApi.submitReport(token, {
-          category,
-          identifier,
-          offer_id: offerId || null,
-          description,
-          evidence,
-        });
-        setNotice(
-          `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
-        );
-        setDescription("");
-        setEvidence("");
-        setOfferId("");
-        await cache.invalidateQueries({ queryKey: ["my-reports"] });
+      ({ signal }) =>
+        fraudApi.submitReport(
+          token,
+          {
+            category,
+            identifier,
+            offer_id: offerId || null,
+            description,
+            evidence,
+          },
+          signal,
+        ),
+      {
+        fallback: "Could not file the report.",
+        onSuccess: async (result) => {
+          setNotice(
+            `Report ${result.id.slice(0, 8)} logged (${result.status}). Evidence is SHA-256 hashed, encrypted, and gated for independent review.`,
+          );
+          setDescription("");
+          setEvidence("");
+          setOfferId("");
+          await cache.invalidateQueries({ queryKey: ["my-reports"] });
+        },
       },
-      { fallback: "Could not file the report." },
     );
   }
 

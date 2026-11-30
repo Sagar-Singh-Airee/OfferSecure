@@ -17,11 +17,13 @@ export function VerifierWorkspace({ token }: { token: string }): JSX.Element {
     event.preventDefault();
     await run(
       "lookup",
-      async () => {
-        const result = await fraudApi.lookupVerifierBlacklist(token, identifier);
-        setMatches(result.matches);
+      ({ signal }) => fraudApi.lookupVerifierBlacklist(token, identifier, signal),
+      {
+        fallback: "Could not complete the restricted lookup.",
+        onSuccess: (result) => {
+          setMatches(result.matches);
+        },
       },
-      { fallback: "Could not complete the restricted lookup." },
     );
   }
 

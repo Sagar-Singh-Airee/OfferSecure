@@ -6,6 +6,12 @@ import { copy } from "../copy";
 /**
  * Persistent authenticated workspace shell with role-filtered navigation and accessible mobile drawer.
  */
+function workspaceNavLabel(role: User["role"]): string {
+  if (role === "HR_ADMIN") return copy.nav.issuer;
+  if (role === "VERIFIER") return copy.nav.verifier;
+  return copy.nav.moderation;
+}
+
 export function WorkspaceShell({
   token,
   user,
@@ -111,11 +117,7 @@ export function WorkspaceShell({
             )}
             {user.role !== "CANDIDATE" && (
               <NavLink to="/workspace" onClick={closeMenu}>
-                {user.role === "HR_ADMIN"
-                  ? copy.nav.issuer
-                  : user.role === "VERIFIER"
-                    ? copy.nav.verifier
-                    : copy.nav.moderation}
+                {workspaceNavLabel(user.role)}
               </NavLink>
             )}
             {user.role === "SYSTEM_ADMIN" && (

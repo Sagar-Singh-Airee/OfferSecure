@@ -1,8 +1,4 @@
 import type {
-  BlacklistState,
-  ConsentState,
-  Currency,
-  OfferState,
   Role,
   ShareFieldName,
   ShareMode,
@@ -11,10 +7,6 @@ import type {
 } from "../../../shared/constants";
 
 export type {
-  BlacklistState,
-  ConsentState,
-  Currency,
-  OfferState,
   Role,
   ShareFieldName,
   ShareMode,
@@ -52,7 +44,7 @@ export interface Offer {
   id: string;
   filename: string;
   public_id: string | null;
-  state: OfferState | string;
+  state: string;
   trust_level: Trust | null;
   risk_score: number | null;
   created_at: string;
@@ -64,7 +56,7 @@ export interface OfferDetail extends Offer {
 
 export interface UploadOfferResponse {
   id: string;
-  state: OfferState | string;
+  state: string;
   filename: string;
 }
 
@@ -99,14 +91,14 @@ export interface Share {
   id: string;
   offer_id?: string;
   recipient: string;
-  state: ConsentState | string;
+  state: string;
   expires_at: string;
   view_count: number;
   view_cap: number;
   fields: Record<string, string>;
 }
 
-export interface CreateShareFieldInput {
+interface CreateShareFieldInput {
   name: ShareFieldName;
   mode: ShareMode;
 }
@@ -137,9 +129,9 @@ export interface IssuedOffer {
   id: string;
   public_id: string | null;
   verify_path: string | null;
-  state: OfferState | string;
+  state: string;
   title: string;
-  currency: Currency | string | null;
+  currency: string | null;
   issued_at: string | null;
   revoked_at: string | null;
 }
@@ -148,7 +140,7 @@ export interface IssueOfferRequest {
   candidate_user_id: string;
   title: string;
   base_minor: number;
-  currency: Currency | string;
+  currency: string;
 }
 
 export interface IssueOfferResponse {
@@ -166,7 +158,7 @@ export interface PublicVerifyResponse {
 
 export interface ModerationReport {
   id: string;
-  status: BlacklistState | string;
+  status: string;
   category: string;
   evidence_hash: string;
   evidence_verified: boolean;
@@ -175,7 +167,7 @@ export interface ModerationReport {
 
 export interface ModerationReportDetail {
   id: string;
-  status: BlacklistState | string;
+  status: string;
   category: string;
   narrative: string;
   evidence: string;
@@ -192,7 +184,7 @@ export interface ModerationTransitionRequest {
 
 export interface ModerationTransitionResponse {
   id: string;
-  status: BlacklistState | string;
+  status: string;
   evidence_verified: boolean;
 }
 
@@ -247,7 +239,7 @@ export interface SessionInfo {
 
 export interface UserReport {
   id: string;
-  status: BlacklistState | string;
+  status: string;
   category: string;
   created_at: string;
 }
@@ -262,7 +254,7 @@ export interface FraudReportRequest {
 
 export interface FraudReportStatusResponse {
   id: string;
-  status: BlacklistState | string;
+  status: string;
 }
 
 export interface CandidateBlacklistResponse {
@@ -297,7 +289,7 @@ export interface AdminCompany {
   created_at: string;
 }
 
-export interface VerifiedCompanySummary {
+interface VerifiedCompanySummary {
   id: string;
   name: string;
   domain: string;
@@ -305,7 +297,7 @@ export interface VerifiedCompanySummary {
   created_at: string;
 }
 
-export interface BlacklistAdvisorySummary {
+interface BlacklistAdvisorySummary {
   reference_id: string;
   category: string;
   status: string;

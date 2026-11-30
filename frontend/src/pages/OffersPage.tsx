@@ -43,24 +43,30 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
     }
     await run(
       `inspect:${id}`,
-      async () => {
-        const detail = await offersApi.getDetail(token, id);
-        setSelected(detail);
+      ({ signal }) => offersApi.getDetail(token, id, signal),
+      {
+        fallback: "Could not load offer details.",
+        onSuccess: (detail) => {
+          setSelected(detail);
+        },
       },
-      { fallback: "Could not load offer details." },
     );
   }
 
   async function assessNow(id: string): Promise<void> {
     await run(
       id,
-      async () => {
-        await offersApi.verify(token, id);
-        await cache.invalidateQueries({ queryKey: ["offers"] });
-        const detail = await offersApi.getDetail(token, id);
-        setSelected(detail);
+      async ({ signal }) => {
+        await offersApi.verify(token, id, signal);
+        return offersApi.getDetail(token, id, signal);
       },
-      { fallback: "Could not assess offer." },
+      {
+        fallback: "Could not assess offer.",
+        onSuccess: async (detail) => {
+          setSelected(detail);
+          await cache.invalidateQueries({ queryKey: ["offers"] });
+        },
+      },
     );
   }
 

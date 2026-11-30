@@ -35,23 +35,27 @@ export function AccountSettings({
   async function revokeSession(sessionId: string): Promise<void> {
     await run(
       sessionId,
-      async () => {
-        await authApi.revokeSession(token, sessionId);
-        setNotice(`Session ${sessionId.slice(0, 8)} revoked.`);
-        await cache.invalidateQueries({ queryKey: ["my-sessions"] });
+      ({ signal }) => authApi.revokeSession(token, sessionId, signal),
+      {
+        fallback: "Could not revoke session.",
+        onSuccess: async () => {
+          setNotice(`Session ${sessionId.slice(0, 8)} revoked.`);
+          await cache.invalidateQueries({ queryKey: ["my-sessions"] });
+        },
       },
-      { fallback: "Could not revoke session." },
     );
   }
 
   async function logoutAndSignOut(): Promise<void> {
     await run(
       "logout",
-      async () => {
-        await authApi.logout(token).catch(() => undefined);
-        onSignOut();
+      ({ signal }) => authApi.logout(token, signal).catch(() => undefined),
+      {
+        fallback: "Could not complete sign out.",
+        onSuccess: () => {
+          onSignOut();
+        },
       },
-      { fallback: "Could not complete sign out." },
     );
   }
 

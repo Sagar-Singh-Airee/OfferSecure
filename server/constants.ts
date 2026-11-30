@@ -9,7 +9,7 @@ export const FREE_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
   "rediffmail.com",
 ]);
 
-export const BASE_KNOWN_DOMAINS: ReadonlySet<string> = new Set([
+export const DEMO_KNOWN_DOMAINS: ReadonlySet<string> = new Set([
   "acme.com",
   "globex.com",
   "megabank.com",

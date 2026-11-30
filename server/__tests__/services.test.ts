@@ -271,4 +271,112 @@ describe("service layer unit & boundary coverage", () => {
     revokeCompanyKey(freshHr, store);
     expect(getPublicOfferVerification(publicId, store).status).toBe("REVOKED");
   });
+
+  it("trusts only verified active company records in production while confining demo domains to demo mode", async () => {
+    const prodSettings = {
+      ...getSettings(),
+      env: "production",
+      dataFilePath: ":memory:",
+    };
+    const prodStore = new AppStore(":memory:");
+    await prodStore.seedDemoData(prodSettings);
+    expect(prodStore.companies.size).toBe(0);
+
+    const candidate = {
+      id: "cand-prod-1",
+      email: "candidate@example.test",
+      firebase_uid: null,
+      password_hash: "hash",
+      role: "CANDIDATE" as const,
+      company_id: null,
+      failed_logins: 0,
+      locked_until: null,
+      created_at: new Date(),
+    };
+    prodStore.addUser(candidate);
+
+    for (const demoDomain of ["acme.com", "globex.com", "megabank.com", "acme.test"]) {
+      const file = {
+        buffer: Buffer.from(
+          `%PDF-1.4\nEmployer: Demo Corp\nContact: hr@${demoDomain}\nBase Salary: INR 24,00,000\n`,
+          "utf8",
+        ),
+        originalname: `${demoDomain}.pdf`,
+        size: 96,
+      } as Express.Multer.File;
+      const uploaded = await ingestUploadedOffer(file, candidate, prodSettings, prodStore);
+      const assessed = assessOwnedOffer(uploaded.id, candidate, prodSettings, prodStore);
+      expect(assessed.reasons.some((r) => r.includes("not registered in the verified company directory"))).toBe(true);
+    }
+
+    // Unverified or revoked company records in production must still receive an unregistered/untrusted signal
+    prodStore.addCompany({
+      id: "co-unverified",
+      name: "Globex",
+      domain: "globex.com",
+      public_key: Buffer.from("pub"),
+      encrypted_private_key: Buffer.from("priv"),
+      key_revoked: false,
+      domain_verified: false,
+      dns_verification_token: "tok",
+      created_at: new Date(),
+    });
+    const unverifiedUpload = await ingestUploadedOffer(
+      {
+        buffer: Buffer.from("%PDF-1.4\nContact: hr@globex.com\nBase Salary: INR 18,00,000\n", "utf8"),
+        originalname: "globex-unverified.pdf",
+        size: 80,
+      } as Express.Multer.File,
+      candidate,
+      prodSettings,
+      prodStore,
+    );
+    const unverifiedAssessed = assessOwnedOffer(unverifiedUpload.id, candidate, prodSettings, prodStore);
+    expect(unverifiedAssessed.reasons.some((r) => r.includes("not registered"))).toBe(true);
+
+    // Verified + non-revoked company in production receives a POSITIVE domain signal
+    prodStore.addCompany({
+      id: "co-verified",
+      name: "Verified Nimbus",
+      domain: "nimbus-verified.example",
+      public_key: Buffer.from("pub"),
+      encrypted_private_key: Buffer.from("priv"),
+      key_revoked: false,
+      domain_verified: true,
+      dns_verification_token: null,
+      created_at: new Date(),
+    });
+    const verifiedUpload = await ingestUploadedOffer(
+      {
+        buffer: Buffer.from(
+          "%PDF-1.4\nContact: talent@nimbus-verified.example\nBase Salary: INR 30,00,000\n",
+          "utf8",
+        ),
+        originalname: "nimbus.pdf",
+        size: 80,
+      } as Express.Multer.File,
+      candidate,
+      prodSettings,
+      prodStore,
+    );
+    const verifiedAssessed = assessOwnedOffer(verifiedUpload.id, candidate, prodSettings, prodStore);
+    expect(verifiedAssessed.reasons.some((r) => r.includes("registered and verified company"))).toBe(true);
+
+    // Demo mode still allows unregistered demonstration domains
+    const demoSettings = { ...prodSettings, env: "demo" };
+    const demoStore = new AppStore(":memory:");
+    demoStore.addUser(candidate);
+    const demoUpload = await ingestUploadedOffer(
+      {
+        buffer: Buffer.from("%PDF-1.4\nContact: hr@megabank.com\nBase Salary: INR 22,00,000\n", "utf8"),
+        originalname: "megabank-demo.pdf",
+        size: 80,
+      } as Express.Multer.File,
+      candidate,
+      demoSettings,
+      demoStore,
+    );
+    const demoAssessed = assessOwnedOffer(demoUpload.id, candidate, demoSettings, demoStore);
+    expect(demoAssessed.reasons.some((r) => r.includes("registered and verified company"))).toBe(true);
+  });
 });

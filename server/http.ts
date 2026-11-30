@@ -57,7 +57,7 @@ export function sendProblem(res: Response, status: number, title: string, detail
 /**
  * Resolves whether auth cookies must carry the Secure flag based on TLS headers or explicit override.
  */
-export function resolveCookieSecure(req: Request, settings: AppSettings): boolean {
+function resolveCookieSecure(req: Request, settings: AppSettings): boolean {
   const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
   return settings.cookieSecureOverride !== null ? settings.cookieSecureOverride : isHttps;
 }

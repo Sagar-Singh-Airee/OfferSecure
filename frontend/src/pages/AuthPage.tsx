@@ -184,17 +184,25 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
     setPassword("demo-password-change-me");
   }
 
-  async function completeFirebaseSignIn(idToken: string): Promise<void> {
-    const answer = await authApi.firebaseExchange(idToken);
-    const user = await authApi.me(answer.access_token);
-    onReady(answer.access_token, user);
+  async function completeFirebaseSignIn(
+    idToken: string,
+    signal: AbortSignal,
+  ): Promise<{ accessToken: string; user: User }> {
+    const answer = await authApi.firebaseExchange(idToken, signal);
+    const user = await authApi.me(answer.access_token, signal);
+    return { accessToken: answer.access_token, user };
   }
 
   async function continueWithGoogle(): Promise<void> {
     await run(
       "google",
-      async () => completeFirebaseSignIn(await firebaseGoogleIdToken()),
-      { fallback: "Google sign-in could not be completed." },
+      async ({ signal }) => completeFirebaseSignIn(await firebaseGoogleIdToken(), signal),
+      {
+        fallback: "Google sign-in could not be completed.",
+        onSuccess: ({ accessToken, user }) => {
+          onReady(accessToken, user);
+        },
+      },
     );
   }
 
@@ -202,21 +210,27 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
     event.preventDefault();
     await run(
       "submit",
-      async () => {
+      async ({ signal }) => {
         if (firebaseEnabled) {
-          await completeFirebaseSignIn(await firebasePasswordIdToken(email, password, registering));
-          return;
+          return completeFirebaseSignIn(await firebasePasswordIdToken(email, password, registering), signal);
         }
         if (registering) {
-          await authApi.register({ email, password, role });
+          await authApi.register({ email, password, role }, signal);
         }
-        const signIn = await authApi.login({ email, password });
-        const user = await authApi.me(signIn.access_token);
-        onReady(signIn.access_token, user);
+        const signIn = await authApi.login({ email, password }, signal);
+        const user = await authApi.me(signIn.access_token, signal);
+        return { accessToken: signIn.access_token, user };
       },
-      { fallback: "Unable to continue." },
+      {
+        fallback: "Unable to continue.",
+        onSuccess: ({ accessToken, user }) => {
+          onReady(accessToken, user);
+        },
+      },
     );
   }
+
+  const submitIdleLabel = registering ? "Create secure workspace" : "Sign in to workspace";
 
   return (
     <div className="auth-shell">
@@ -320,11 +334,7 @@ export function AuthPage({ onReady }: { onReady: (token: string, user: User) => 
               />
 
               <button className="auth-submit-btn" disabled={busy} type="submit">
-                {busy
-                  ? "Authenticating…"
-                  : registering
-                    ? "Create secure workspace"
-                    : "Sign in to workspace"}
+                {busy ? "Authenticating…" : submitIdleLabel}
               </button>
             </form>
 

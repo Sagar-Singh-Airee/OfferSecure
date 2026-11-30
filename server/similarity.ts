@@ -4,7 +4,7 @@ import crypto from "node:crypto";
  * Normalizes document text using Unicode NFKC folding and whitespace collapsing
  * so formatting differences do not defeat exact or near-duplicate checks.
  */
-export function canonicalizeText(text: string, stripNumbers = false): string {
+function canonicalizeText(text: string, stripNumbers = false): string {
   let normalized = text.normalize("NFKC").toLowerCase();
   if (stripNumbers) {
     normalized = normalized.replace(/\d/g, "");

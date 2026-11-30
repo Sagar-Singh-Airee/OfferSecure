@@ -6,7 +6,7 @@ import {
 } from "../constants.js";
 import { DomainError } from "../domain.js";
 
-export interface ExtractedDocument {
+interface ExtractedDocument {
   text: string;
   method: string;
   readableLength: number;
@@ -285,7 +285,7 @@ export function extractOfferText(content: Buffer, mediaType: string): ExtractedD
   const asciiMatches = content.toString("latin1").match(/[A-Za-z0-9@._:,+\-\s₹$€£/]{8,}/g) ?? [];
   const filtered = asciiMatches
     .map((s) => s.trim())
-    .filter((s) => /[A-Za-z]{3,}/.test(s) && !/^Exif|JFIF|Adobe|Photoshop|http:\/\/ns\.adobe/.test(s))
+    .filter((s) => /[A-Za-z]{3,}/.test(s) && !/^(?:Exif|JFIF|Adobe|Photoshop|http:\/\/ns\.adobe)/.test(s))
     .slice(0, 60)
     .join("\n");
   return {

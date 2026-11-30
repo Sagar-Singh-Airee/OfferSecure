@@ -30,10 +30,14 @@ import {
 import { seedDemoAccountsAndCompany } from "./seed.js";
 import { createAuditEvent, verifyAuditChainEvents } from "./store/auditChain.js";
 import { StoreIndexes } from "./store/indexes.js";
-import { WalPersistenceManager } from "./store/walPersistence.js";
+import {
+  WalPersistenceManager,
+  type WalFlushOptions,
+  type WalFlushResult,
+  type WalPersistenceOptions,
+} from "./store/walPersistence.js";
 
 export type {
-  ArchivedPublicKey,
   AuditEvent,
   Company,
   Consent,
@@ -79,8 +83,8 @@ export class AppStore {
   private verifiedCompaniesCache: VerifiedCompanySummary[] | null = null;
   private blacklistAdvisoriesCache: BlacklistAdvisorySummary[] | null = null;
 
-  constructor(dataFilePath = ":memory:") {
-    this.persistence = new WalPersistenceManager(dataFilePath);
+  constructor(dataFilePath = ":memory:", persistenceOptions?: WalPersistenceOptions) {
+    this.persistence = new WalPersistenceManager(dataFilePath, persistenceOptions);
   }
 
   setDataFilePath(dataFilePath: string): void {
@@ -89,6 +93,10 @@ export class AppStore {
 
   get walFilePath(): string {
     return this.persistence.walFilePath;
+  }
+
+  get pendingWalCount(): number {
+    return this.persistence.pendingCount;
   }
 
   private appendWal(entry: WalEntry): void {
@@ -140,9 +148,7 @@ export class AppStore {
 
   /** Saves mutations to a company and invalidates the public directory cache. */
   saveCompany(company: Company): void {
-    this.indexes.indexCompany(company);
-    this.verifiedCompaniesCache = null;
-    this.appendWal({ op: "company", data: serializeCompany(company) });
+    this.addCompany(company);
   }
 
   /** Persists a newly uploaded or issued offer and indexes its LSH bands. */
@@ -198,9 +204,7 @@ export class AppStore {
 
   /** Saves moderation transitions on a fraud report and invalidates cached advisories. */
   saveReport(report: FraudReport): void {
-    this.indexes.indexFraudReport(report);
-    this.blacklistAdvisoriesCache = null;
-    this.appendWal({ op: "report", data: serializeReport(report) });
+    this.addFraudReport(report);
   }
 
   /** Lists fraud reports filed by a given reporter ordered newest-first. */
@@ -342,9 +346,9 @@ export class AppStore {
     return verifyAuditChainEvents(this.auditEvents);
   }
 
-  /** Awaits completion of all queued async WAL append operations. */
-  async flushAsync(): Promise<void> {
-    await this.persistence.flushAsync();
+  /** Awaits completion of all queued async WAL append operations and reports persistence status. */
+  async flushAsync(options?: WalFlushOptions): Promise<WalFlushResult> {
+    return this.persistence.flushAsync(options);
   }
 
   save(): void {
@@ -381,25 +385,20 @@ export class AppStore {
     this.blacklistAdvisoriesCache = null;
   }
 
+  private hydrateCollection<T>(items: T[] | undefined, apply: (item: T) => void): void {
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      apply(item);
+    }
+  }
+
   private hydrateSnapshot(parsed: Partial<SerializedSnapshot>): void {
-    if (Array.isArray(parsed.users)) {
-      for (const u of parsed.users) this.indexes.indexUser(hydrateUser(u));
-    }
-    if (Array.isArray(parsed.refreshSessions)) {
-      for (const s of parsed.refreshSessions) this.indexes.indexSession(hydrateSession(s));
-    }
-    if (Array.isArray(parsed.companies)) {
-      for (const c of parsed.companies) this.indexes.indexCompany(hydrateCompany(c));
-    }
-    if (Array.isArray(parsed.offers)) {
-      for (const o of parsed.offers) this.indexes.indexOffer(hydrateOffer(o));
-    }
-    if (Array.isArray(parsed.consents)) {
-      for (const c of parsed.consents) this.indexes.indexConsent(hydrateConsent(c));
-    }
-    if (Array.isArray(parsed.fraudReports)) {
-      for (const r of parsed.fraudReports) this.indexes.indexFraudReport(hydrateReport(r));
-    }
+    this.hydrateCollection(parsed.users, (u) => this.indexes.indexUser(hydrateUser(u)));
+    this.hydrateCollection(parsed.refreshSessions, (s) => this.indexes.indexSession(hydrateSession(s)));
+    this.hydrateCollection(parsed.companies, (c) => this.indexes.indexCompany(hydrateCompany(c)));
+    this.hydrateCollection(parsed.offers, (o) => this.indexes.indexOffer(hydrateOffer(o)));
+    this.hydrateCollection(parsed.consents, (c) => this.indexes.indexConsent(hydrateConsent(c)));
+    this.hydrateCollection(parsed.fraudReports, (r) => this.indexes.indexFraudReport(hydrateReport(r)));
     if (Array.isArray(parsed.auditEvents)) {
       this.auditEvents = parsed.auditEvents.map((a) => hydrateAudit(a));
     }

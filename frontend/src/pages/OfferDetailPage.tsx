@@ -32,13 +32,14 @@ function OfferDetailActions({
   onAiExplain: () => void;
   onDownload: (kind: "pdf" | "qr") => void;
 }): JSX.Element {
+  const verifyIdleLabel = offer.trust_level ? "Re-run verification" : "Run verification";
   return (
     <div className="action-row">
       <Link className="secondary" to="/offers">
         ← All offers
       </Link>
       <button type="button" disabled={busyKey === "verify"} onClick={onVerify}>
-        {busyKey === "verify" ? "Assessing…" : offer.trust_level ? "Re-run verification" : "Run verification"}
+        {busyKey === "verify" ? "Assessing…" : verifyIdleLabel}
       </button>
       {offer.trust_level && (
         <button className="secondary" type="button" disabled={busyKey === "ai"} onClick={onAiExplain}>
@@ -232,34 +233,38 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
   async function runVerify(): Promise<void> {
     await run(
       "verify",
-      async () => {
-        const res = await offersApi.verify(token, offerId);
-        setNotice(`Assessment complete: ${res.trust_level} (${res.risk_score}/100).`);
-        await Promise.all([
-          cache.invalidateQueries({ queryKey: ["offer-detail", offerId] }),
-          cache.invalidateQueries({ queryKey: ["offer-signals", offerId] }),
-          cache.invalidateQueries({ queryKey: ["offers"] }),
-        ]);
+      ({ signal }) => offersApi.verify(token, offerId, signal),
+      {
+        fallback: "Could not run risk assessment.",
+        onSuccess: async (res) => {
+          setNotice(`Assessment complete: ${res.trust_level} (${res.risk_score}/100).`);
+          await Promise.all([
+            cache.invalidateQueries({ queryKey: ["offer-detail", offerId] }),
+            cache.invalidateQueries({ queryKey: ["offer-signals", offerId] }),
+            cache.invalidateQueries({ queryKey: ["offers"] }),
+          ]);
+        },
       },
-      { fallback: "Could not run risk assessment." },
     );
   }
 
   async function runAiExplain(): Promise<void> {
     await run(
       "ai",
-      async () => {
-        const res = await offersApi.explainWithAi(token, offerId);
-        setAiText({ summary: res.summary, disclaimer: res.disclaimer });
+      ({ signal }) => offersApi.explainWithAi(token, offerId, signal),
+      {
+        fallback: "Could not generate AI explanation.",
+        onSuccess: (res) => {
+          setAiText({ summary: res.summary, disclaimer: res.disclaimer });
+        },
       },
-      { fallback: "Could not generate AI explanation." },
     );
   }
 
   async function downloadArtifact(kind: "pdf" | "qr"): Promise<void> {
     await run(
       kind,
-      () => issuerApi.downloadArtifact(token, offerId, kind),
+      ({ signal }) => issuerApi.downloadArtifact(token, offerId, kind, signal),
       { fallback: "Download failed.", keepNotice: true },
     );
   }

@@ -17,11 +17,13 @@ export function CandidateWorkspace({ token, user }: { token: string; user: User 
     event.preventDefault();
     await run(
       "lookup",
-      async () => {
-        const res = await fraudApi.lookupCandidateBlacklist(token, identifier);
-        setResult(res);
+      ({ signal }) => fraudApi.lookupCandidateBlacklist(token, identifier, signal),
+      {
+        fallback: "Lookup failed.",
+        onSuccess: (res) => {
+          setResult(res);
+        },
       },
-      { fallback: "Lookup failed." },
     );
   }
 

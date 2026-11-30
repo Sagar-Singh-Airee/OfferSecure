@@ -1,0 +1,8 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "project": [
+    "server/**/*.{ts,tsx}",
+    "shared/**/*.{ts,tsx}",
+    "frontend/src/**/*.{ts,tsx}"
+  ]
+}

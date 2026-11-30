@@ -14,6 +14,12 @@ import { toErrorMessage } from "../utils/format";
  * Public unauthenticated verification page confirming whether an Ed25519-signed
  * offer public ID is ACTIVE, REVOKED, or INVALID without exposing candidate PII.
  */
+function resolveVerifyBadgeTone(status?: string): "green" | "red" | "yellow" {
+  if (status === "ACTIVE") return "green";
+  if (status === "REVOKED") return "red";
+  return "yellow";
+}
+
 export function PublicVerifyPage(): JSX.Element {
   useDocumentTitle("Issuer Attestation Verification");
   const { publicId = "" } = useParams();
@@ -23,12 +29,7 @@ export function PublicVerifyPage(): JSX.Element {
     retry: false,
   });
 
-  const badgeTone =
-    result.data?.status === "ACTIVE"
-      ? "green"
-      : result.data?.status === "REVOKED"
-        ? "red"
-        : "yellow";
+  const badgeTone = resolveVerifyBadgeTone(result.data?.status);
 
   return (
     <main className="public-page" id="main-content">

@@ -25,7 +25,7 @@ describe("useAsyncAction", () => {
     expect(result.current.notice).toBe("");
     expect(result.current.failure).toBe("");
 
-    let resolveTask: (value: string) => void = () => undefined;
+    let resolveTask: ((value: string) => void) | undefined;
     const pending = new Promise<string>((resolve) => {
       resolveTask = resolve;
     });
@@ -38,7 +38,7 @@ describe("useAsyncAction", () => {
     expect(result.current.busyKey).toBe("save");
 
     await act(async () => {
-      resolveTask("saved-id");
+      resolveTask?.("saved-id");
       const output = await promise;
       expect(output).toBe("saved-id");
     });
@@ -109,12 +109,12 @@ describe("useAsyncAction", () => {
   it("ignores stale overlapping calls, AbortError rejections, and updates after unmount", async () => {
     const { result, unmount } = renderHook(() => useAsyncAction());
 
-    let rejectFirst: (err: unknown) => void = () => undefined;
+    let rejectFirst: ((err: unknown) => void) | undefined;
     const firstPromise = new Promise<string>((_, reject) => {
       rejectFirst = reject;
     });
 
-    let resolveSecond: (value: string) => void = () => undefined;
+    let resolveSecond: ((value: string) => void) | undefined;
     const secondPromise = new Promise<string>((resolve) => {
       resolveSecond = resolve;
     });
@@ -134,14 +134,14 @@ describe("useAsyncAction", () => {
 
     // Older slow call fails while newer call is still active: must not clear busyKey or set failure.
     await act(async () => {
-      rejectFirst(new Error("Stale failure"));
+      rejectFirst?.(new Error("Stale failure"));
       await firstRun;
     });
     expect(result.current.busyKey).toBe("second");
     expect(result.current.failure).toBe("");
 
     await act(async () => {
-      resolveSecond("winner");
+      resolveSecond?.("winner");
       expect(await secondRun).toBe("winner");
     });
     expect(result.current.busyKey).toBeNull();
@@ -159,7 +159,7 @@ describe("useAsyncAction", () => {
     expect(result.current.failure).toBe("");
 
     // Unmounting while a call settles should not throw or mutate state
-    let rejectAfterUnmount: (err: unknown) => void = () => undefined;
+    let rejectAfterUnmount: ((err: unknown) => void) | undefined;
     const inflightAfterUnmount = new Promise<void>((_, reject) => {
       rejectAfterUnmount = reject;
     });
@@ -171,8 +171,115 @@ describe("useAsyncAction", () => {
     });
     unmount();
     await act(async () => {
-      rejectAfterUnmount(new Error("Late rejection"));
+      rejectAfterUnmount?.(new Error("Late rejection"));
       await unmountRun;
     });
+  });
+
+  it("ignores stale successful results resolving out of order and blocks onSuccess after unmount", async () => {
+    const { result, unmount } = renderHook(() => useAsyncAction());
+    const committed: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+
+    let resolveFirst: ((value: string) => void) | undefined;
+    const firstPromise = new Promise<string>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let resolveSecond: ((value: string) => void) | undefined;
+    const secondPromise = new Promise<string>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    let firstRun: Promise<string | undefined> = Promise.resolve(undefined);
+    let secondRun: Promise<string | undefined> = Promise.resolve(undefined);
+
+    act(() => {
+      firstRun = result.current.run(
+        "first",
+        ({ signal }) => {
+          seenSignals.push(signal);
+          return firstPromise;
+        },
+        {
+          fallback: "First failed",
+          onSuccess: (val) => {
+            committed.push(`first:${val}`);
+            result.current.setNotice(`Committed ${val}`);
+          },
+        },
+      );
+    });
+    expect(seenSignals[0]?.aborted).toBe(false);
+
+    act(() => {
+      secondRun = result.current.run(
+        "second",
+        ({ signal }) => {
+          seenSignals.push(signal);
+          return secondPromise;
+        },
+        {
+          fallback: "Second failed",
+          onSuccess: (val) => {
+            committed.push(`second:${val}`);
+            result.current.setNotice(`Committed ${val}`);
+          },
+        },
+      );
+    });
+    // Starting a newer call aborts the superseded call's AbortSignal
+    expect(seenSignals[0]?.aborted).toBe(true);
+    expect(seenSignals[1]?.aborted).toBe(false);
+
+    // Second request resolves first; UI updates with "second"
+    await act(async () => {
+      resolveSecond?.("new-value");
+      expect(await secondRun).toBe("new-value");
+    });
+    expect(committed).toEqual(["second:new-value"]);
+    expect(result.current.notice).toBe("Committed new-value");
+    expect(result.current.busyKey).toBeNull();
+
+    // First (stale) request resolves later with success: must return undefined and NOT overwrite UI state
+    await act(async () => {
+      resolveFirst?.("stale-value");
+      expect(await firstRun).toBeUndefined();
+    });
+    expect(committed).toEqual(["second:new-value"]);
+    expect(result.current.notice).toBe("Committed new-value");
+
+    // Unmounting while a successful async task is in flight aborts its signal and blocks onSuccess
+    let resolveUnmounted: ((value: string) => void) | undefined;
+    const unmountedPromise = new Promise<string>((resolve) => {
+      resolveUnmounted = resolve;
+    });
+    let unmountedSignal: AbortSignal | undefined;
+    let unmountSuccessRun: Promise<string | undefined> = Promise.resolve(undefined);
+
+    act(() => {
+      unmountSuccessRun = result.current.run(
+        "unmount-ok",
+        ({ signal }) => {
+          unmountedSignal = signal;
+          return unmountedPromise;
+        },
+        {
+          fallback: "Failed",
+          onSuccess: (val) => {
+            committed.push(`unmounted:${val}`);
+          },
+        },
+      );
+    });
+    expect(unmountedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(unmountedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveUnmounted?.("late-success");
+      expect(await unmountSuccessRun).toBeUndefined();
+    });
+    expect(committed).toEqual(["second:new-value"]);
   });
 });

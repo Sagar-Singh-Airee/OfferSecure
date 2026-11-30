@@ -61,36 +61,46 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
     const safeCap = clampInt(viewCap, MIN_VIEW_CAP, MAX_VIEW_CAP, 10);
     await run(
       "create",
-      async () => {
+      ({ signal }) => {
         const expiresAt = new Date(Date.now() + safeDays * MS_PER_DAY).toISOString();
-        const share = await sharesApi.create(token, {
-          offer_id: selectedOfferId,
-          recipient,
-          fields: PAY_PASSPORT_FIELDS.map((field) => ({
-            name: field.name,
-            mode: fieldModes[field.name],
-          })),
-          expires_at: expiresAt,
-          view_cap: safeCap,
-        });
-        setCreatedToken(share.share_token);
-        setNotice("Consent link minted. Copy it now—for your security, the raw token is shown once.");
-        setRecipient("");
-        await cache.invalidateQueries({ queryKey: ["shares"] });
+        return sharesApi.create(
+          token,
+          {
+            offer_id: selectedOfferId,
+            recipient,
+            fields: PAY_PASSPORT_FIELDS.map((field) => ({
+              name: field.name,
+              mode: fieldModes[field.name],
+            })),
+            expires_at: expiresAt,
+            view_cap: safeCap,
+          },
+          signal,
+        );
       },
-      { fallback: "Could not create share." },
+      {
+        fallback: "Could not create share.",
+        onSuccess: async (share) => {
+          setCreatedToken(share.share_token);
+          setNotice("Consent link minted. Copy it now—for your security, the raw token is shown once.");
+          setRecipient("");
+          await cache.invalidateQueries({ queryKey: ["shares"] });
+        },
+      },
     );
   }
 
   async function revoke(id: string): Promise<void> {
     await run(
       `revoke:${id}`,
-      async () => {
-        await sharesApi.revoke(token, id);
-        setNotice("Access revoked immediately. Existing links now return 410 Gone.");
-        await cache.invalidateQueries({ queryKey: ["shares"] });
+      ({ signal }) => sharesApi.revoke(token, id, signal),
+      {
+        fallback: "Could not revoke share.",
+        onSuccess: async () => {
+          setNotice("Access revoked immediately. Existing links now return 410 Gone.");
+          await cache.invalidateQueries({ queryKey: ["shares"] });
+        },
       },
-      { fallback: "Could not revoke share." },
     );
   }
 
