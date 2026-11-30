@@ -8,9 +8,12 @@ export const apiUrl =
     ? ""
     : rawApiUrl;
 
-function createApiError(status: number | undefined, detail?: string): ApiError {
+function createApiError(status: number | undefined, detail?: string, title?: string): ApiError {
   const error = new Error(detail ?? "Something went wrong. Please try again.") as ApiError;
   error.status = status;
+  if (title) {
+    error.title = title;
+  }
   return error;
 }
 
@@ -94,12 +97,18 @@ async function performFetch(path: string, init: RequestInit): Promise<Response> 
   }
 }
 
-async function parseErrorDetail(response: Response, fallback?: string): Promise<string | undefined> {
+async function parseErrorProblem(
+  response: Response,
+  fallback?: string,
+): Promise<{ detail?: string; title?: string }> {
   try {
-    const body = (await response.json()) as { detail?: string };
-    return typeof body.detail === "string" && body.detail ? body.detail : fallback;
+    const body = (await response.json()) as { detail?: string; title?: string };
+    return {
+      detail: typeof body.detail === "string" && body.detail ? body.detail : fallback,
+      title: typeof body.title === "string" && body.title ? body.title : undefined,
+    };
   } catch {
-    return fallback;
+    return { detail: fallback };
   }
 }
 
@@ -117,14 +126,18 @@ export async function api<T>(path: string, token?: string, init?: RequestInit): 
     }
   }
   if (!response.ok) {
-    throw createApiError(response.status, await parseErrorDetail(response));
+    const problem = await parseErrorProblem(response);
+    throw createApiError(response.status, problem.detail, problem.title);
   }
   if (response.status === 204) {
     return undefined as T;
   }
   try {
     return (await response.json()) as T;
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
     throw createApiError(response.status, "Received an unexpected response format from the server.");
   }
 }
@@ -152,8 +165,8 @@ export async function downloadProtectedFile(
     }
   }
   if (!response.ok) {
-    const detail = await parseErrorDetail(response, "Could not download the requested artifact.");
-    throw createApiError(response.status, detail);
+    const problem = await parseErrorProblem(response, "Could not download the requested artifact.");
+    throw createApiError(response.status, problem.detail, problem.title);
   }
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);

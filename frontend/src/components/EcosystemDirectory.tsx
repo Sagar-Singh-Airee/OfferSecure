@@ -10,7 +10,7 @@ import { Alert, EmptyState, LoadingSkeleton, StatusBadge } from "./Ui";
 export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
   const directory = useQuery({
     queryKey: ["directory-summary"],
-    queryFn: () => fraudApi.getDirectorySummary(token),
+    queryFn: ({ signal }) => fraudApi.getDirectorySummary(token, signal),
   });
 
   return (
@@ -55,6 +55,12 @@ export function EcosystemDirectory({ token }: { token: string }): JSX.Element {
           Corroborated, moderated blacklist entries only. Reporter identities and raw narratives stay confidential.
         </p>
         {directory.isLoading && <LoadingSkeleton count={2} label="Loading fraud advisories…" />}
+        {directory.isError && (
+          <Alert
+            variant="error"
+            message={toErrorMessage(directory.error, "Could not load confirmed fraud advisories.")}
+          />
+        )}
         {directory.data && directory.data.blacklist_advisories.length === 0 && (
           <EmptyState message="No confirmed blacklist advisories are active right now." />
         )}

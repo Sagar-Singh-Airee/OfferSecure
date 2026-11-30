@@ -1,9 +1,30 @@
 import crypto from "node:crypto";
+import { MS_PER_DAY } from "../../shared/constants.js";
 import type { AppSettings } from "../config.js";
 import { decryptEnvelope, encryptEnvelope, sha256Hex } from "../crypto.js";
 import { DomainError, transitionBlacklist, type BlacklistState } from "../domain.js";
-import { assertModerator, getOwnedOffer, hasCorroboration, noticeElapsed } from "../http.js";
 import type { AppStore, FraudReport, User } from "../store.js";
+import { getOwnedOffer } from "./domainGuards.js";
+
+function assertModerator(moderator: User, report: FraudReport): void {
+  if (!["MODERATOR", "SYSTEM_ADMIN"].includes(moderator.role) || moderator.id === report.reporter_id) {
+    throw new DomainError(403, "Forbidden", "An independent moderator is required.");
+  }
+}
+
+function hasCorroboration(report: FraudReport, appStore: AppStore): boolean {
+  const reporters = new Set<string>();
+  for (const r of appStore.findReportsByIdentifierHash(report.identifier_hash)) {
+    reporters.add(r.reporter_id);
+  }
+  return reporters.size >= 2;
+}
+
+function noticeElapsed(report: FraudReport, settings: AppSettings): boolean {
+  if (!report.notice_sent_at) return false;
+  const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * MS_PER_DAY;
+  return deadline <= Date.now();
+}
 
 const ACTIVE_MODERATION_STATES: ReadonlySet<BlacklistState> = new Set([
   "REPORTED",
@@ -263,4 +284,21 @@ export function transitionModerationReport(
     status: report.status,
     evidence_verified: report.evidence_verified,
   };
+}
+
+/**
+ * Returns the public verified-company and non-PII confirmed blacklist directory summary.
+ */
+export function getDirectorySummary(appStore: AppStore) {
+  return {
+    verified_companies: appStore.listVerifiedCompanies(),
+    blacklist_advisories: appStore.listBlacklistAdvisories(),
+  };
+}
+
+/**
+ * Verifies integrity of the tamper-evident SHA-256 audit log chain.
+ */
+export function verifyAuditChainHealth(appStore: AppStore) {
+  return appStore.verifyAuditChain();
 }

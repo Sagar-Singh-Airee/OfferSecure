@@ -318,4 +318,4 @@ export interface DirectorySummary {
   blacklist_advisories: BlacklistAdvisorySummary[];
 }
 
-export type ApiError = Error & { status?: number };
+export type ApiError = Error & { status?: number; title?: string };

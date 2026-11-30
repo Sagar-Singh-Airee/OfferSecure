@@ -7,103 +7,16 @@ import {
   MIN_VIEW_CAP,
   MS_PER_DAY,
 } from "../../../shared/constants";
+import { offersApi, sharesApi, type ShareFieldName, type ShareMode } from "../api";
+import { ShareHistoryPanel } from "../components/passport/ShareHistoryPanel";
 import {
-  offersApi,
-  sharesApi,
-  type ShareFieldName,
-  type ShareMode,
-} from "../api";
-import {
-  Alert,
-  CopyButton,
-  EmptyState,
-  LoadingSkeleton,
-  Page,
-  StatusBadge,
-} from "../components/Ui";
+  clampInt,
+  INITIAL_FIELD_MODES,
+  PAY_PASSPORT_FIELDS,
+} from "../components/passport/passportFields";
+import { Alert, CopyButton, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
-
-interface PayFieldConfig {
-  name: ShareFieldName;
-  id: string;
-  label: string;
-  defaultMode: ShareMode;
-  options: ReadonlyArray<{ value: ShareMode; label: string }>;
-}
-
-const COMP_MODE_OPTIONS: ReadonlyArray<{ value: ShareMode; label: string }> = [
-  { value: "HIDDEN", label: "Hidden" },
-  { value: "RANGE", label: "Masked range (±10%)" },
-  { value: "EXACT", label: "Exact amount" },
-];
-
-const PAY_PASSPORT_FIELDS: readonly PayFieldConfig[] = [
-  {
-    name: "base",
-    id: "base-mode",
-    label: "Base salary",
-    defaultMode: "RANGE",
-    options: [
-      { value: "RANGE", label: "Masked range (±10%)" },
-      { value: "EXACT", label: "Exact amount" },
-      { value: "HIDDEN", label: "Hidden" },
-    ],
-  },
-  {
-    name: "bonus",
-    id: "bonus-mode",
-    label: "Bonus",
-    defaultMode: "HIDDEN",
-    options: COMP_MODE_OPTIONS,
-  },
-  {
-    name: "joining_bonus",
-    id: "joining-bonus-mode",
-    label: "Joining bonus",
-    defaultMode: "HIDDEN",
-    options: COMP_MODE_OPTIONS,
-  },
-  {
-    name: "equity",
-    id: "equity-mode",
-    label: "Equity / ESOP",
-    defaultMode: "HIDDEN",
-    options: [
-      { value: "HIDDEN", label: "Hidden" },
-      { value: "RANGE", label: "Masked range (±10%)" },
-      { value: "EXACT", label: "Exact summary" },
-    ],
-  },
-  {
-    name: "currency",
-    id: "currency-mode",
-    label: "Currency code",
-    defaultMode: "EXACT",
-    options: [
-      { value: "EXACT", label: "Exact" },
-      { value: "HIDDEN", label: "Hidden" },
-    ],
-  },
-  {
-    name: "frequency",
-    id: "frequency-mode",
-    label: "Pay frequency",
-    defaultMode: "EXACT",
-    options: [
-      { value: "EXACT", label: "Exact" },
-      { value: "HIDDEN", label: "Hidden" },
-    ],
-  },
-];
-
-const INITIAL_FIELD_MODES = Object.fromEntries(
-  PAY_PASSPORT_FIELDS.map((field) => [field.name, field.defaultMode]),
-) as Record<ShareFieldName, ShareMode>;
-
-function clampInt(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.trunc(value)));
-}
+import { toErrorMessage } from "../utils/format";
 
 /**
  * Candidate Pay Passport workspace for minting field-scoped, time-bounded, view-capped
@@ -113,11 +26,11 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const offers = useQuery({
     queryKey: ["offers"],
-    queryFn: () => offersApi.list(token),
+    queryFn: ({ signal }) => offersApi.list(token, undefined, signal),
   });
   const shares = useQuery({
     queryKey: ["shares"],
-    queryFn: () => sharesApi.list(token),
+    queryFn: ({ signal }) => sharesApi.list(token, signal),
   });
 
   const [recipient, setRecipient] = useState("");
@@ -192,6 +105,12 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
       <div className="grid grid--bento">
         <section className="panel panel--elevated">
           <h2>Mint a consent link</h2>
+          {offers.isError && (
+            <Alert
+              variant="error"
+              message={toErrorMessage(offers.error, "Unable to load your stored offers.")}
+            />
+          )}
           <form onSubmit={create}>
             <label htmlFor="offer">Source offer</label>
             <select
@@ -305,49 +224,11 @@ export function PayPassportPage({ token }: { token: string }): JSX.Element {
           {failure && <Alert message={failure} variant="error" />}
         </section>
 
-        <section className="panel">
-          <h2>Active &amp; past disclosures</h2>
-          {shares.isPending && <LoadingSkeleton count={3} label="Loading shares…" />}
-          {shares.data?.items.length === 0 && (
-            <EmptyState message="No compensation links have been created yet." />
-          )}
-          {shares.data?.items.map((share) => (
-            <article className="share-row" key={share.id}>
-              <div>
-                <strong>{share.recipient}</strong>
-                <p>
-                  {Object.entries(share.fields)
-                    .map(([field, mode]) => `${field}: ${mode}`)
-                    .join(" · ")}
-                </p>
-                <div className="meta-inline">
-                  <span className="mono">
-                    {share.view_count}/{share.view_cap} views
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Expires {new Date(share.expires_at).toLocaleDateString()}</span>
-                  <span aria-hidden="true">·</span>
-                  <StatusBadge
-                    tone={share.state === "ACTIVE" ? "green" : "neutral"}
-                    label={share.state}
-                  />
-                </div>
-              </div>
-              <div className="row-actions">
-                {share.state === "ACTIVE" && (
-                  <button
-                    className="danger-link"
-                    type="button"
-                    disabled={busyKey === `revoke:${share.id}`}
-                    onClick={() => void revoke(share.id)}
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
-        </section>
+        <ShareHistoryPanel
+          shares={shares}
+          busyKey={busyKey}
+          onRevoke={(id) => void revoke(id)}
+        />
       </div>
     </Page>
   );

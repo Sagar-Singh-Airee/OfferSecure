@@ -3,8 +3,8 @@ import { MAX_CONSENT_DAYS, MS_PER_DAY, type ShareFieldName, type ShareMode } fro
 import type { AppSettings } from "../config.js";
 import { decryptEnvelope, encryptEnvelope, randomToken, tokenHash } from "../crypto.js";
 import { consentIsActive, DomainError, safeParseJsonObject, transitionConsent } from "../domain.js";
-import { getOwnedOffer } from "../http.js";
 import type { AppStore, User } from "../store.js";
+import { getOwnedOffer } from "./domainGuards.js";
 
 const SOURCE_FIELD_KEYS: Partial<Record<ShareFieldName, string>> = {
   base: "base_minor",

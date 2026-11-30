@@ -3,12 +3,14 @@ import type { AppSettings } from "../config.js";
 import { authenticate, requireRoles } from "../http.js";
 import {
   appealFraudReport,
+  getDirectorySummary,
   inspectModerationReport,
   listModerationQueue,
   listReportsByReporter,
   lookupBlacklist,
   submitFraudReport,
   transitionModerationReport,
+  verifyAuditChainHealth,
 } from "../services/fraudService.js";
 import type { AppStore } from "../store.js";
 import {
@@ -53,10 +55,7 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
 
   router.get("/directory/summary", (req: Request, res: Response) => {
     requireRoles(req, settings, appStore, "CANDIDATE", "VERIFIER", "HR_ADMIN", "MODERATOR", "SYSTEM_ADMIN");
-    res.json({
-      verified_companies: appStore.listVerifiedCompanies(),
-      blacklist_advisories: appStore.listBlacklistAdvisories(),
-    });
+    res.json(getDirectorySummary(appStore));
   });
 
   router.get("/moderation/reports", (req: Request, res: Response) => {
@@ -81,7 +80,7 @@ export function createFraudRouter(settings: AppSettings, appStore: AppStore): ex
 
   router.get("/audit/verify", (req: Request, res: Response) => {
     requireRoles(req, settings, appStore, "SYSTEM_ADMIN");
-    res.json(appStore.verifyAuditChain());
+    res.json(verifyAuditChainHealth(appStore));
   });
 
   return router;

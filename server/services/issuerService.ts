@@ -4,13 +4,13 @@ import type { Currency } from "../../shared/constants.js";
 import type { AppSettings } from "../config.js";
 import { decryptEnvelope, encryptEnvelope, generateEd25519KeyPair, randomToken, signEd25519 } from "../crypto.js";
 import { DomainError, renderOfferPdf, renderVerificationQrSvg, safeParseJsonObject } from "../domain.js";
+import type { AppStore, Company, Offer, User } from "../store.js";
 import {
   canonicalOfferPayload,
   getHrCompany,
   getIssuedOfferForArtifact,
   issuerSignatureValid,
-} from "../http.js";
-import type { AppStore, Company, Offer, User } from "../store.js";
+} from "./domainGuards.js";
 
 function toCompanyProfileDto(company: Company) {
   return {

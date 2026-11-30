@@ -1,10 +1,9 @@
-import crypto from "node:crypto";
 import type { Request, Response } from "express";
 import { MS_PER_DAY, MS_PER_MINUTE } from "../shared/constants.js";
 import type { AppSettings } from "./config.js";
-import { decodeAccessToken, issueAccessToken, randomToken, tokenHash, verifyEd25519 } from "./crypto.js";
-import { DomainError, safeParseJsonObject, type Role } from "./domain.js";
-import type { AppStore, Company, FraudReport, Offer, User } from "./store.js";
+import { decodeAccessToken } from "./crypto.js";
+import { DomainError, type Role } from "./domain.js";
+import type { AppStore, User } from "./store.js";
 
 /**
  * In-memory 60-second sliding-window rate limiter with periodic stale-bucket pruning
@@ -94,31 +93,6 @@ export function clearRefreshCookie(req: Request, res: Response, settings: AppSet
 }
 
 /**
- * Mints a short-lived HS256 JWT access token alongside a persisted hashed refresh session.
- */
-export function createSession(
-  user: User,
-  settings: AppSettings,
-  appStore: AppStore,
-): { accessToken: string; refreshToken: string } {
-  const now = new Date();
-  const refreshToken = randomToken(32);
-  const id = crypto.randomUUID();
-  appStore.addRefreshSession({
-    id,
-    user_id: user.id,
-    token_hash: tokenHash(refreshToken),
-    expires_at: new Date(now.getTime() + settings.refreshTokenDays * MS_PER_DAY),
-    revoked_at: null,
-    created_at: now,
-  });
-  return {
-    accessToken: issueAccessToken(user.id, user.role, settings),
-    refreshToken,
-  };
-}
-
-/**
  * Validates the Authorization Bearer JWT and returns the corresponding persisted User record.
  */
 export function authenticate(req: Request, settings: AppSettings, appStore: AppStore): User {
@@ -149,131 +123,6 @@ export function requireRoles(req: Request, settings: AppSettings, appStore: AppS
     throw new DomainError(403, "Forbidden", "You do not have permission to perform this action.");
   }
   return user;
-}
-
-/**
- * Enforces owner-scoped access to an offer record, returning 404 on mismatch to prevent IDOR enumeration.
- */
-export function getOwnedOffer(offerId: string, owner: User, appStore: AppStore): Offer {
-  const offer = appStore.offers.get(offerId);
-  if (!offer || offer.owner_id !== owner.id) {
-    throw new DomainError(404, "Not found", "Resource not found.");
-  }
-  return offer;
-}
-
-/**
- * Produces a canonical sorted-key UTF-8 payload for deterministic Ed25519 offer signing and verification.
- */
-export function canonicalOfferPayload(offer: Offer): Buffer {
-  const parsed = safeParseJsonObject(offer.parsed_json);
-  const sortKeys = (obj: unknown): unknown => {
-    if (Array.isArray(obj)) return obj.map(sortKeys);
-    if (obj && typeof obj === "object") {
-      const sorted: Record<string, unknown> = {};
-      for (const key of Object.keys(obj as Record<string, unknown>).sort()) {
-        sorted[key] = sortKeys((obj as Record<string, unknown>)[key]);
-      }
-      return sorted;
-    }
-    return obj;
-  };
-  return Buffer.from(
-    JSON.stringify(
-      sortKeys({
-        company_id: offer.company_id,
-        offer_id: offer.id,
-        parsed,
-        public_id: offer.public_id,
-      }),
-    ),
-    "utf8",
-  );
-}
-
-/**
- * Verifies an offer's Ed25519 signature against the issuing company's active or archived unrevoked key version.
- */
-export function issuerSignatureValid(offer: Offer, appStore: AppStore): boolean {
-  if (!offer.company_id || !offer.issuer_signature) return false;
-  const company = appStore.companies.get(offer.company_id);
-  if (!company || company.key_revoked) return false;
-  const payload = canonicalOfferPayload(offer);
-  const currentVersion = company.key_version ?? 1;
-  const offerVersion = offer.key_version ?? currentVersion;
-  if (offerVersion === currentVersion) {
-    return verifyEd25519(company.public_key, payload, offer.issuer_signature);
-  }
-  const archived = company.previous_public_keys?.find((k) => k.version === offerVersion);
-  return Boolean(archived && !archived.revoked && verifyEd25519(archived.public_key, payload, offer.issuer_signature));
-}
-
-/**
- * Resolves the issuing Company linked to an authenticated HR_ADMIN user,
- * throwing explicit domain errors when onboarding is incomplete.
- */
-export function getHrCompany(user: User, appStore: AppStore): Company {
-  if (!user.company_id) {
-    throw new DomainError(409, "Company required", "No company is associated with this HR account.");
-  }
-  const company = appStore.companies.get(user.company_id);
-  if (!company) {
-    throw new DomainError(404, "Not found", "Resource not found.");
-  }
-  return company;
-}
-
-/**
- * Prevents self-moderation conflicts of interest by requiring an independent moderator or admin.
- */
-export function assertModerator(moderator: User, report: FraudReport): void {
-  if (!["MODERATOR", "SYSTEM_ADMIN"].includes(moderator.role) || moderator.id === report.reporter_id) {
-    throw new DomainError(403, "Forbidden", "An independent moderator is required.");
-  }
-}
-
-/**
- * Checks whether at least two distinct user accounts independently reported the same hashed identifier.
- */
-export function hasCorroboration(report: FraudReport, appStore: AppStore): boolean {
-  const reporters = new Set<string>();
-  for (const r of appStore.findReportsByIdentifierHash(report.identifier_hash)) {
-    reporters.add(r.reporter_id);
-  }
-  return reporters.size >= 2;
-}
-
-/**
- * Verifies that the configured notice waiting window has elapsed since notice was sent.
- */
-export function noticeElapsed(report: FraudReport, settings: AppSettings): boolean {
-  if (!report.notice_sent_at) return false;
-  const deadline = report.notice_sent_at.getTime() + settings.blacklistNoticeDays * MS_PER_DAY;
-  return deadline <= Date.now();
-}
-
-/**
- * Fetches an issuer-signed offer for PDF/QR artifact download, scoped to the candidate owner or issuing company HR admin.
- */
-export function getIssuedOfferForArtifact(
-  user: User,
-  offerId: string,
-  appStore: AppStore,
-): { offer: Offer; company: Company } {
-  const offer = appStore.offers.get(offerId);
-  if (!offer || !offer.company_id || !offer.public_id) {
-    throw new DomainError(404, "Not found", "Resource not found.");
-  }
-  const isOwner = offer.owner_id === user.id;
-  const isTenantHr = user.role === "HR_ADMIN" && user.company_id === offer.company_id;
-  if (!isOwner && !isTenantHr) {
-    throw new DomainError(404, "Not found", "Resource not found.");
-  }
-  const company = appStore.companies.get(offer.company_id);
-  if (!company) {
-    throw new DomainError(404, "Not found", "Resource not found.");
-  }
-  return { offer, company };
 }
 
 /**

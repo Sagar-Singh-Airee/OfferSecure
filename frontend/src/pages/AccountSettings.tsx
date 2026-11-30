@@ -29,7 +29,7 @@ export function AccountSettings({
 
   const sessions = useQuery({
     queryKey: ["my-sessions"],
-    queryFn: () => authApi.listSessions(token),
+    queryFn: ({ signal }) => authApi.listSessions(token, signal),
   });
 
   async function revokeSession(sessionId: string): Promise<void> {

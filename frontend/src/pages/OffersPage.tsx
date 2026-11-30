@@ -4,18 +4,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DEFAULT_OFFER_PAGE_SIZE } from "../../../shared/constants";
 import { offersApi, type OfferDetail, type Trust } from "../api";
 import { EmptyVaultIllustration } from "../components/Illustrations";
+import { OfferVaultRow } from "../components/offers/OfferVaultRow";
 import {
   Alert,
   EmptyState,
-  KeyValueList,
   LoadingSkeleton,
   Page,
   PaginationBar,
   StatGrid,
-  TrustBadge,
 } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
-import { formatMinor } from "../utils/format";
+import { toErrorMessage } from "../utils/format";
 
 type FilterKind = "ALL" | Trust;
 const VAULT_FETCH_LIMIT = 200;
@@ -27,7 +26,7 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const data = useQuery({
     queryKey: ["offers"],
-    queryFn: () => offersApi.list(token, VAULT_FETCH_LIMIT),
+    queryFn: ({ signal }) => offersApi.list(token, VAULT_FETCH_LIMIT, signal),
   });
   const [selected, setSelected] = useState<OfferDetail | null>(null);
   const { busyKey, failure: detailError, clearMessages, run } = useAsyncAction();
@@ -151,7 +150,9 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
         </div>
 
         {data.isPending && <LoadingSkeleton count={3} label="Loading your encrypted vault…" />}
-        {data.error && <Alert variant="error" message={data.error.message} />}
+        {data.error && (
+          <Alert variant="error" message={toErrorMessage(data.error, "Unable to load stored offers.")} />
+        )}
         {detailError && <Alert variant="error" message={detailError} />}
 
         {data.data && items.length === 0 && (
@@ -171,71 +172,14 @@ export function OffersPage({ token }: { token: string }): JSX.Element {
         )}
 
         {pageItems.map((offer) => (
-          <article className="offer-row" key={offer.id}>
-            <div className="offer-row-main">
-              <div className="row-actions">
-                <TrustBadge value={offer.trust_level} />
-                <strong>{offer.filename || "Uploaded offer"}</strong>
-              </div>
-              <p className="meta-inline">
-                <span>{offer.state}</span>
-                <span aria-hidden="true">·</span>
-                <span>Added {new Date(offer.created_at).toLocaleDateString()}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Record <code>{offer.id.slice(0, 8)}</code>
-                </span>
-              </p>
-              {selected?.id === offer.id && (
-                <div className="detail-box">
-                  <strong>Parsed compensation &amp; metadata</strong>
-                  <KeyValueList
-                    items={Object.entries(selected.parsed).map(([k, v]) => ({
-                      id: k,
-                      label: k.replace(/_/g, " "),
-                      value: k.endsWith("_minor")
-                        ? formatMinor(
-                            v,
-                            typeof selected.parsed.currency === "string"
-                              ? selected.parsed.currency
-                              : "INR",
-                          )
-                        : String(v ?? "—"),
-                    }))}
-                  />
-                  {selected.public_id && (
-                    <p>
-                      Public issuer verification:{" "}
-                      <Link to={`/verify/${selected.public_id}`}>
-                        /verify/{selected.public_id}
-                      </Link>
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="row-actions">
-              <div>
-                <strong className="mono">{offer.risk_score ?? "—"}</strong>
-                <span className="muted"> risk</span>
-              </div>
-              {offer.state === "PARSED" && (
-                <button
-                  type="button"
-                  disabled={busyId === offer.id}
-                  onClick={() => void assessNow(offer.id)}
-                >
-                  {busyId === offer.id ? "Assessing…" : "Run assessment"}
-                </button>
-              )}
-              <button className="secondary" type="button" onClick={() => void inspect(offer.id)}>
-                {selected?.id === offer.id ? "Collapse" : "Quick inspect"}
-              </button>
-              <Link className="secondary" to={`/offers/${offer.id}`}>
-                Full details
-              </Link>
-            </div>
-          </article>
+          <OfferVaultRow
+            key={offer.id}
+            offer={offer}
+            selectedDetail={selected}
+            busyId={busyId}
+            onInspect={(id) => void inspect(id)}
+            onAssess={(id) => void assessNow(id)}
+          />
         ))}
 
         <PaginationBar

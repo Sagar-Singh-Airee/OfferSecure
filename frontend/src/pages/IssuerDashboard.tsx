@@ -1,11 +1,12 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CURRENCIES } from "../../../shared/constants";
 import { issuerApi } from "../api";
 import { CompanyProfilePanel } from "../components/issuer/CompanyProfilePanel";
 import { IssuedOffersPanel } from "../components/issuer/IssuedOffersPanel";
-import { Alert, CopyButton, Page } from "../components/Ui";
+import { IssueOfferPanel } from "../components/issuer/IssueOfferPanel";
+import { Alert, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { toErrorMessage } from "../utils/format";
 
 /**
  * HR issuer workspace for onboarding corporate domains, rotating/revoking Ed25519 keys,
@@ -22,12 +23,12 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
 
   const profile = useQuery({
     queryKey: ["issuer-company"],
-    queryFn: () => issuerApi.getCompany(token),
+    queryFn: ({ signal }) => issuerApi.getCompany(token, signal),
   });
 
   const issued = useQuery({
     queryKey: ["issued-offers"],
-    queryFn: () => issuerApi.listIssuedOffers(token),
+    queryFn: ({ signal }) => issuerApi.listIssuedOffers(token, signal),
   });
 
   async function onboardCompany(name: string, domain: string): Promise<void> {
@@ -141,6 +142,8 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
         company={company}
         isLoading={profile.isLoading}
         isLoaded={Boolean(profile.data)}
+        isError={profile.isError}
+        errorMessage={toErrorMessage(profile.error, "Unable to load company profile.")}
         busy={busyKey}
         onOnboard={onboardCompany}
         onVerifyDomain={verifyDomain}
@@ -149,86 +152,26 @@ export function IssuerDashboard({ token }: { token: string }): JSX.Element {
       />
 
       <div className="grid grid--bento">
-        <section className="panel panel--elevated">
-          <h2>Issue signed offer</h2>
-          <form onSubmit={issueOffer}>
-            <label htmlFor="candidate-id">Candidate User ID (UUID)</label>
-            <input
-              id="candidate-id"
-              required
-              minLength={36}
-              maxLength={36}
-              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-              value={candidateId}
-              onChange={(e) => setCandidateId(e.target.value)}
-            />
-            <label htmlFor="offer-title">Role title</label>
-            <input
-              id="offer-title"
-              required
-              minLength={2}
-              maxLength={120}
-              placeholder="Senior Software Engineer"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-            <div className="field-grid">
-              <div>
-                <label htmlFor="base-minor">Annual base (minor units)</label>
-                <input
-                  id="base-minor"
-                  type="number"
-                  required
-                  min="0"
-                  max="10000000000"
-                  inputMode="numeric"
-                  placeholder="180000000"
-                  value={baseMinor}
-                  onChange={(e) => setBaseMinor(e.target.value)}
-                />
-              </div>
-              <div>
-                <label htmlFor="offer-currency">Currency</label>
-                <select
-                  id="offer-currency"
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                >
-                  {CURRENCIES.map((code) => (
-                    <option key={code} value={code}>
-                      {code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={busyKey === "issue" || !company || company.key_revoked || !company.domain_verified}
-            >
-              {busyKey === "issue" ? "Signing…" : "Sign & issue offer"}
-            </button>
-            {company && !company.domain_verified && !company.key_revoked && (
-              <p className="muted">Verify your company domain via DNS TXT above before signing offers.</p>
-            )}
-          </form>
-
-          {verifyUrl && (
-            <div className="share-result">
-              <strong>Public verification link</strong>
-              <div className="mono-inline">
-                <code>{verifyUrl}</code>
-                <CopyButton value={verifyUrl} label="Copy URL" />
-              </div>
-            </div>
-          )}
-        </section>
+        <IssueOfferPanel
+          company={company}
+          candidateId={candidateId}
+          title={title}
+          baseMinor={baseMinor}
+          currency={currency}
+          verifyUrl={verifyUrl}
+          busy={busyKey === "issue"}
+          onCandidateIdChange={setCandidateId}
+          onTitleChange={setTitle}
+          onBaseMinorChange={setBaseMinor}
+          onCurrencyChange={setCurrency}
+          onSubmit={issueOffer}
+        />
 
         <IssuedOffersPanel
           items={issued.data?.items ?? []}
           isLoading={issued.isLoading}
           isError={issued.isError}
-          errorMessage={issued.error instanceof Error ? issued.error.message : undefined}
+          errorMessage={toErrorMessage(issued.error, "Unable to load issued offers.")}
           busy={busyKey}
           onDownloadArtifact={downloadArtifact}
           onRevokeOffer={revokeOffer}

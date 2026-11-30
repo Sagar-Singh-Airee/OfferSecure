@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { UPLOAD_MAX_BYTES } from "../../../shared/constants";
@@ -7,7 +7,7 @@ import { EmptyVaultIllustration } from "../components/Illustrations";
 import { Alert, EmptyState, Page, RiskMeter, signalStatusMeta, TrustBadge } from "../components/Ui";
 import { copy } from "../copy";
 import { useAsyncAction } from "../hooks/useAsyncAction";
-import { signalLabel, toErrorMessage } from "../utils/format";
+import { signalLabel } from "../utils/format";
 
 function DocumentPicker({
   file,
@@ -60,6 +60,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
   const [signals, setSignals] = useState<Signal[]>([]);
   const [offerId, setOfferId] = useState("");
   const [aiText, setAiText] = useState("");
+  const epochRef = useRef(0);
   const { busyKey, notice, failure, setNotice, setFailure, clearMessages, run } = useAsyncAction();
   const busy = busyKey === "assess";
   const aiBusy = busyKey === "ai";
@@ -73,6 +74,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       setFailure("This file exceeds the 5 MB upload limit.");
       return;
     }
+    const epoch = epochRef.current;
     setAiText("");
     setSignals([]);
     await run(
@@ -80,9 +82,12 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
       async () => {
         setNotice("Uploading and validating document bytes…");
         const created = await offersApi.upload(token, file);
+        if (epoch !== epochRef.current) return;
         setNotice("Evaluating deterministic risk signals…");
         const result = await offersApi.verify(token, created.id);
+        if (epoch !== epochRef.current) return;
         const breakdown = await offersApi.getSignals(token, created.id).catch(() => null);
+        if (epoch !== epochRef.current) return;
         setOfferId(created.id);
         setAssessment(result);
         setSignals(breakdown?.signals ?? []);
@@ -95,22 +100,21 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
 
   async function aiExplain(): Promise<void> {
     if (!offerId) return;
-    setAiText("Drafting plain-language guidance from redacted signals…");
+    const epoch = epochRef.current;
+    setAiText("");
     await run(
       "ai",
       async () => {
-        try {
-          const result = await offersApi.explainWithAi(token, offerId);
-          setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
-        } catch (err) {
-          setAiText(toErrorMessage(err, "AI explanation is unavailable."));
-        }
+        const result = await offersApi.explainWithAi(token, offerId);
+        if (epoch !== epochRef.current) return;
+        setAiText(`${result.summary}\n\n${result.disclaimer}\nSource: ${result.provider}`);
       },
       { fallback: "AI explanation is unavailable.", keepNotice: true },
     );
   }
 
   function reset(): void {
+    epochRef.current += 1;
     setFile(null);
     setAssessment(null);
     setSignals([]);
@@ -124,6 +128,7 @@ export function CheckOfferPage({ token }: { token: string }): JSX.Element {
     duplicateSignal && (duplicateSignal.evidence === "exact" || duplicateSignal.evidence === "near");
 
   function selectFile(next: File | null): void {
+    epochRef.current += 1;
     setFile(next);
     setAssessment(null);
     setSignals([]);

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toErrorMessage } from "../utils/format";
 
 export interface RunAsyncOptions {
@@ -19,39 +19,61 @@ export interface AsyncActionState {
   setFailure: (message: string) => void;
   clearMessages: () => void;
   /**
-   * Executes an async task while tracking keyed busy state and surfacing errors consistently.
+   * Executes an async task while guarding against unmounted updates and stale overlapping races.
    */
   run: <T>(key: string, fn: () => Promise<T>, options: RunAsyncOptions) => Promise<T | undefined>;
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
 /**
- * Shared state hook for asynchronous form submissions and API mutations across workspace pages.
- * Eliminates duplicated try/catch/finally busy & status boilerplate.
+ * Race-safe and unmount-safe hook for asynchronous form submissions and API mutations.
  */
 export function useAsyncAction(): AsyncActionState {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
+  const mountedRef = useRef(true);
+  const latestCallIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearMessages = useCallback(() => {
+    latestCallIdRef.current += 1;
+    if (!mountedRef.current) return;
     setNotice("");
     setFailure("");
   }, []);
 
   const run = useCallback(
     async <T,>(key: string, fn: () => Promise<T>, options: RunAsyncOptions): Promise<T | undefined> => {
-      setBusyKey(key);
-      setFailure("");
-      if (!options.keepNotice) {
-        setNotice("");
+      const callId = ++latestCallIdRef.current;
+      if (mountedRef.current) {
+        setBusyKey(key);
+        setFailure("");
+        if (!options.keepNotice) {
+          setNotice("");
+        }
       }
       try {
         return await fn();
       } catch (err) {
+        if (!mountedRef.current || callId !== latestCallIdRef.current || isAbortError(err)) {
+          return undefined;
+        }
         setFailure(toErrorMessage(err, options.fallback));
         return undefined;
       } finally {
-        setBusyKey(null);
+        if (mountedRef.current && callId === latestCallIdRef.current) {
+          setBusyKey(null);
+        }
       }
     },
     [],

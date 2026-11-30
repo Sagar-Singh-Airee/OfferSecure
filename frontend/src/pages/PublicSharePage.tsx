@@ -13,7 +13,7 @@ export function PublicSharePage(): JSX.Element {
   const { token = "" } = useParams();
   const result = useQuery({
     queryKey: ["public-share", token],
-    queryFn: () => sharesApi.redeemPublic(token),
+    queryFn: ({ signal }) => sharesApi.redeemPublic(token, signal),
     retry: false,
   });
 

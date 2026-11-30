@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getSettings } from "../config.js";
+import { sha256Hex } from "../crypto.js";
 import { lshBands, simhash64 } from "../domain.js";
-import { AppStore } from "../store.js";
+import { AppStore, type FraudReport } from "../store.js";
 
 describe("AppStore indexing, audit chain, and atomic persistence", () => {
   it("indexes users, LSH candidates, and consents in O(1) and verifies audit chain tampering", async () => {
@@ -56,6 +57,152 @@ describe("AppStore indexing, audit chain, and atomic persistence", () => {
     store.auditEvents[0].payload_json = '{"tampered":true}';
     expect(store.verifyAuditChain().valid).toBe(false);
     expect(store.verifyAuditChain().first_broken_id).toBe(1);
+  });
+
+  it("evicts stale secondary-index keys when entities are mutated in place and re-saved", () => {
+    const store = new AppStore(":memory:");
+
+    const user = {
+      id: "user-1",
+      email: "old@example.test",
+      firebase_uid: "fb-old",
+      password_hash: "hash",
+      role: "CANDIDATE" as const,
+      company_id: null,
+      failed_logins: 0,
+      locked_until: null,
+      created_at: new Date(),
+    };
+    store.addUser(user);
+    expect(store.findUserByEmail("old@example.test")?.id).toBe("user-1");
+    expect(store.findUserByFirebaseUid("fb-old")?.id).toBe("user-1");
+
+    user.email = "new@example.test";
+    store.linkFirebaseUid(user, "fb-new");
+    expect(store.findUserByEmail("old@example.test")).toBeUndefined();
+    expect(store.findUserByFirebaseUid("fb-old")).toBeUndefined();
+    expect(store.findUserByEmail("new@example.test")?.id).toBe("user-1");
+    expect(store.findUserByFirebaseUid("fb-new")?.id).toBe("user-1");
+
+    const company = {
+      id: "co-1",
+      name: "Old Name",
+      domain: "old-domain.test",
+      public_key: Buffer.from("pub"),
+      encrypted_private_key: Buffer.from("priv"),
+      key_revoked: false,
+      domain_verified: true,
+      dns_verification_token: null,
+      created_at: new Date(),
+    };
+    store.addCompany(company);
+    expect(store.listVerifiedCompanies().map((c) => c.domain)).toEqual(["old-domain.test"]);
+
+    // Mutate in place and re-save: old domain/name must be evicted and verified cache invalidated
+    company.name = "New Name";
+    company.domain = "new-domain.test";
+    store.saveCompany(company);
+    expect(store.findCompanyByDomain("old-domain.test")).toBeUndefined();
+    expect(store.findCompanyByDomainOrName("missing.test", "Old Name")).toBeUndefined();
+    expect(store.findCompanyByDomainOrName("missing.test", "New Name")?.id).toBe("co-1");
+    expect(store.listVerifiedCompanies().map((c) => c.domain)).toEqual(["new-domain.test"]);
+
+    // Shallow-copy protection prevents caller mutations on cached arrays
+    const snapshotList = store.listVerifiedCompanies();
+    snapshotList.pop();
+    expect(store.listVerifiedCompanies()).toHaveLength(1);
+
+    const oldBands = ["b0:1111", "b1:2222"];
+    const newBands = ["b0:3333", "b1:4444"];
+    const offer = {
+      id: "offer-mut",
+      owner_id: "user-1",
+      company_id: "co-1",
+      public_id: "pub-old",
+      filename: "letter.pdf",
+      encrypted_blob: Buffer.from("pdf"),
+      fingerprint: "fp-mut",
+      simhash: 1n,
+      simhash_bands: oldBands,
+      state: "VERIFIED" as const,
+      trust_level: "GREEN" as const,
+      risk_score: 0,
+      parsed_json: "{}",
+      assessment_json: "{}",
+      issuer_signature: null,
+      issued_at: null,
+      revoked_at: null,
+      created_at: new Date(),
+    };
+    store.addOffer(offer);
+    expect(store.findOfferByPublicId("pub-old")?.id).toBe("offer-mut");
+    expect(store.listOffersForCompany("co-1")).toHaveLength(1);
+
+    offer.company_id = "co-2";
+    offer.public_id = "pub-new";
+    offer.simhash_bands = newBands;
+    store.saveOffer(offer);
+    expect(store.findOfferByPublicId("pub-old")).toBeUndefined();
+    expect(store.findOfferByPublicId("pub-new")?.id).toBe("offer-mut");
+    expect(store.listOffersForCompany("co-1")).toHaveLength(0);
+    expect(store.listOffersForCompany("co-2")).toHaveLength(1);
+    expect(store.findCrossAccountLshCandidates("other", oldBands)).toHaveLength(0);
+    expect(store.findCrossAccountLshCandidates("other", newBands)).toHaveLength(1);
+
+    const consent = {
+      id: "consent-1",
+      owner_id: "user-1",
+      offer_id: "offer-mut",
+      recipient: "hr@lender.test",
+      fields_json: "{}",
+      encrypted_values: Buffer.from("enc"),
+      token_hash: "tok-old",
+      state: "ACTIVE" as const,
+      expires_at: new Date(Date.now() + 60_000),
+      view_count: 0,
+      view_cap: 5,
+      created_at: new Date(),
+      revoked_at: null,
+    };
+    store.addConsent(consent);
+    consent.token_hash = "tok-new";
+    store.saveConsent(consent);
+    expect(store.findConsentByTokenHash("tok-old")).toBeUndefined();
+    expect(store.findConsentByTokenHash("tok-new")?.id).toBe("consent-1");
+
+    const oldDomainHash = sha256Hex("scam-old.test");
+    const newDomainHash = sha256Hex("scam-new.test");
+    const report: FraudReport = {
+      id: "rep-1",
+      reporter_id: "user-1",
+      offer_id: null,
+      category: "payment scam",
+      description: "Advance deposit demand.",
+      encrypted_description: null,
+      encrypted_evidence: null,
+      evidence_hash: "ev-1",
+      status: "BLACKLISTED",
+      identifier_hash: "id-hash-1",
+      identifier_domain_hash: oldDomainHash,
+      evidence_verified: true,
+      notice_sent_at: new Date(),
+      moderator_id: "mod-1",
+      moderator_rationale: "Confirmed deposit demand.",
+      created_at: new Date(),
+    };
+    store.addFraudReport(report);
+    expect(store.hasBlacklistedDomain("scam-old.test")).toBe(true);
+    expect(store.listBlacklistAdvisories()).toHaveLength(1);
+
+    report.identifier_hash = "id-hash-2";
+    report.identifier_domain_hash = newDomainHash;
+    report.status = "REMOVED";
+    store.saveReport(report);
+    expect(store.findReportsByIdentifierHash("id-hash-1")).toHaveLength(0);
+    expect(store.findReportsByDomainHash(oldDomainHash)).toHaveLength(0);
+    expect(store.hasBlacklistedDomain("scam-old.test")).toBe(false);
+    expect(store.hasBlacklistedDomain("scam-new.test")).toBe(false);
+    expect(store.listBlacklistAdvisories()).toHaveLength(0);
   });
 
   it("persists and reloads full store snapshot atomically on disk", async () => {

@@ -22,9 +22,9 @@ import {
   type Signal,
   type TrustLevel,
 } from "../domain.js";
-import { getOwnedOffer, issuerSignatureValid } from "../http.js";
 import { runOptionalOcr } from "../ocr.js";
 import type { AppStore, Offer, User } from "../store.js";
+import { getOwnedOffer, issuerSignatureValid } from "./domainGuards.js";
 
 function isTrustedDomain(domain: string, appStore: AppStore, env: string): boolean {
   const registeredCo = appStore.findCompanyByDomain(domain);

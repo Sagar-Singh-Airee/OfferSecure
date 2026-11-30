@@ -157,6 +157,12 @@ function OfferSignalsPanel({
             <RiskMeter score={offer.risk_score} trust={offer.trust_level} />
           </div>
           {signals.isLoading && <LoadingSkeleton count={3} label="Loading signals…" />}
+          {signals.isError && (
+            <Alert
+              variant="error"
+              message={toErrorMessage(signals.error, "Unable to load detailed risk signals.")}
+            />
+          )}
           {signals.data && (
             <div className="signal-list">
               {signals.data.signals.map((sig, idx) => {
@@ -212,13 +218,13 @@ export function OfferDetailPage({ token }: { token: string }): JSX.Element {
 
   const detail = useQuery({
     queryKey: ["offer-detail", offerId],
-    queryFn: () => offersApi.getDetail(token, offerId),
+    queryFn: ({ signal }) => offersApi.getDetail(token, offerId, signal),
     enabled: Boolean(offerId),
   });
 
   const signals = useQuery({
     queryKey: ["offer-signals", offerId],
-    queryFn: () => offersApi.getSignals(token, offerId),
+    queryFn: ({ signal }) => offersApi.getSignals(token, offerId, signal),
     enabled: Boolean(detail.data?.trust_level),
     retry: false,
   });

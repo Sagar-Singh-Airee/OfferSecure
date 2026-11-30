@@ -6,6 +6,8 @@ interface CompanyProfilePanelProps {
   company: CompanyProfile | null;
   isLoading: boolean;
   isLoaded: boolean;
+  isError?: boolean;
+  errorMessage?: string;
   busy: string | null;
   onOnboard: (name: string, domain: string) => Promise<void>;
   onVerifyDomain: (simulateDemo: boolean) => Promise<void>;
@@ -164,6 +166,8 @@ export function CompanyProfilePanel({
   company,
   isLoading,
   isLoaded,
+  isError = false,
+  errorMessage,
   busy,
   onOnboard,
   onVerifyDomain,
@@ -174,6 +178,12 @@ export function CompanyProfilePanel({
     <section className="panel panel--elevated">
       <h2>Company profile &amp; domain ownership</h2>
       {isLoading && <LoadingSkeleton count={2} label="Loading company profile…" />}
+      {isError && (
+        <Alert
+          variant="error"
+          message={errorMessage ?? "Unable to load company profile."}
+        />
+      )}
       {isLoaded && !company && <CompanyOnboardForm busy={busy} onOnboard={onOnboard} />}
 
       {company && (

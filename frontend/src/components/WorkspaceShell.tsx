@@ -21,6 +21,14 @@ export function WorkspaceShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -42,7 +50,9 @@ export function WorkspaceShell({
       signOut();
       navigate("/");
     } finally {
-      setSigningOut(false);
+      if (mountedRef.current) {
+        setSigningOut(false);
+      }
     }
   }
 

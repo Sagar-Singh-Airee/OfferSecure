@@ -221,12 +221,12 @@ export function ModeratorDashboard({ token, user }: { token: string; user: User 
 
   const queue = useQuery({
     queryKey: ["moderation-queue"],
-    queryFn: () => fraudApi.listModerationQueue(token),
+    queryFn: ({ signal }) => fraudApi.listModerationQueue(token, signal),
   });
 
   const detail = useQuery({
     queryKey: ["moderation-detail", selectedId],
-    queryFn: () => fraudApi.getModerationReport(token, selectedId ?? ""),
+    queryFn: ({ signal }) => fraudApi.getModerationReport(token, selectedId ?? "", signal),
     enabled: Boolean(selectedId),
     retry: false,
   });

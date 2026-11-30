@@ -144,12 +144,12 @@ export function AdminDashboard({ token }: { token: string }): JSX.Element {
 
   const users = useQuery({
     queryKey: ["admin-users"],
-    queryFn: () => adminApi.listUsers(token),
+    queryFn: ({ signal }) => adminApi.listUsers(token, signal),
   });
 
   const companies = useQuery({
     queryKey: ["admin-companies"],
-    queryFn: () => adminApi.listCompanies(token),
+    queryFn: ({ signal }) => adminApi.listCompanies(token, signal),
   });
 
   async function updateUserRole(userId: string, currentRole: Role): Promise<void> {

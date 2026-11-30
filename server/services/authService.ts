@@ -14,8 +14,28 @@ import {
   verifyPassword,
 } from "../crypto.js";
 import { DomainError } from "../domain.js";
-import { createSession } from "../http.js";
 import type { AppStore, User } from "../store.js";
+
+function createSession(
+  user: User,
+  settings: AppSettings,
+  appStore: AppStore,
+): { accessToken: string; refreshToken: string } {
+  const now = new Date();
+  const refreshToken = randomToken(32);
+  appStore.addRefreshSession({
+    id: crypto.randomUUID(),
+    user_id: user.id,
+    token_hash: tokenHash(refreshToken),
+    expires_at: new Date(now.getTime() + settings.refreshTokenDays * MS_PER_DAY),
+    revoked_at: null,
+    created_at: now,
+  });
+  return {
+    accessToken: issueAccessToken(user.id, user.role, settings),
+    refreshToken,
+  };
+}
 
 export interface SessionOutcome {
   accessToken: string;

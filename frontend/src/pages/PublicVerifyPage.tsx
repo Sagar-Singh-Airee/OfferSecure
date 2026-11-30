@@ -8,6 +8,7 @@ import {
   StatusBadge,
   useDocumentTitle,
 } from "../components/Ui";
+import { toErrorMessage } from "../utils/format";
 
 /**
  * Public unauthenticated verification page confirming whether an Ed25519-signed
@@ -18,7 +19,7 @@ export function PublicVerifyPage(): JSX.Element {
   const { publicId = "" } = useParams();
   const result = useQuery({
     queryKey: ["public", publicId],
-    queryFn: () => issuerApi.verifyPublicOffer(publicId),
+    queryFn: ({ signal }) => issuerApi.verifyPublicOffer(publicId, signal),
     retry: false,
   });
 
@@ -34,7 +35,12 @@ export function PublicVerifyPage(): JSX.Element {
       <p className="eyebrow">OfferSecure · Cryptographic Verification</p>
       <h1>Issuer attestation status</h1>
       {result.isPending && <LoadingSkeleton count={3} label="Verifying Ed25519 signature…" />}
-      {result.error && <Alert variant="error" message="This verification link is unavailable." />}
+      {result.error && (
+        <Alert
+          variant="error"
+          message={toErrorMessage(result.error, "This verification link is unavailable.")}
+        />
+      )}
       {result.data && (
         <section className="panel panel--elevated">
           <p>

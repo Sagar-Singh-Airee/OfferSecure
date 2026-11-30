@@ -1,8 +1,10 @@
 import { FormEvent, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fraudApi, offersApi } from "../api";
-import { Alert, EmptyState, LoadingSkeleton, Page, StatusBadge } from "../components/Ui";
+import { FiledReportsPanel } from "../components/fraud/FiledReportsPanel";
+import { Alert, Page } from "../components/Ui";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { toErrorMessage } from "../utils/format";
 
 /**
  * Evidence-backed fraud reporting form and appeal submission workspace.
@@ -11,11 +13,11 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
   const cache = useQueryClient();
   const offers = useQuery({
     queryKey: ["offers"],
-    queryFn: () => offersApi.list(token),
+    queryFn: ({ signal }) => offersApi.list(token, undefined, signal),
   });
   const myReports = useQuery({
     queryKey: ["my-reports"],
-    queryFn: () => fraudApi.listMyReports(token),
+    queryFn: ({ signal }) => fraudApi.listMyReports(token, signal),
   });
   const [category, setCategory] = useState("payment scam");
   const [identifier, setIdentifier] = useState("");
@@ -76,6 +78,12 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
       <div className="grid grid--bento">
         <section className="panel panel--elevated">
           <h2>File a fraud report</h2>
+          {offers.isError && (
+            <Alert
+              variant="error"
+              message={toErrorMessage(offers.error, "Unable to load your vault offers for linking.")}
+            />
+          )}
           <form onSubmit={submit}>
             <label htmlFor="category">Fraud category</label>
             <select
@@ -142,54 +150,13 @@ export function ReportFraudPage({ token }: { token: string }): JSX.Element {
           {failure && <Alert message={failure} variant="error" />}
         </section>
 
-        <section className="panel">
-          <h2>My filed reports</h2>
-          {myReports.isPending && <LoadingSkeleton count={2} label="Loading your filed reports…" />}
-          {myReports.data && myReports.data.items.length === 0 && (
-            <EmptyState message="You have not filed any fraud reports yet." />
-          )}
-          {myReports.data && myReports.data.items.length > 0 && (
-            <div className="stack-list">
-              {myReports.data.items.map((r) => (
-                <div className="list-row" key={r.id}>
-                  <div>
-                    <strong>{r.category}</strong>
-                    <div className="meta-inline">
-                      <StatusBadge
-                        tone={r.status === "BLACKLISTED" || r.status === "UPHELD" ? "red" : "neutral"}
-                        label={r.status}
-                      />
-                      <span aria-hidden="true">·</span>
-                      <span>Filed {new Date(r.created_at).toLocaleDateString()}</span>
-                      <span aria-hidden="true">·</span>
-                      <code>{r.id.slice(0, 8)}</code>
-                    </div>
-                  </div>
-                  {r.status === "BLACKLISTED" && (
-                    <div className="row-actions">
-                      <input
-                        aria-label={`Appeal rationale for ${r.id}`}
-                        placeholder="Appeal rationale (10+ chars)…"
-                        value={appealDrafts[r.id] ?? ""}
-                        onChange={(e) =>
-                          setAppealDrafts((prev) => ({ ...prev, [r.id]: e.target.value }))
-                        }
-                      />
-                      <button
-                        className="secondary"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void submitAppeal(r.id)}
-                      >
-                        Appeal
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <FiledReportsPanel
+          myReports={myReports}
+          appealDrafts={appealDrafts}
+          busy={busy}
+          onAppealDraftChange={(id, value) => setAppealDrafts((prev) => ({ ...prev, [id]: value }))}
+          onSubmitAppeal={(id) => void submitAppeal(id)}
+        />
       </div>
     </Page>
   );
