@@ -9,6 +9,8 @@ import {
   sharesApi,
 } from "./api";
 
+type FetchTarget = string | URL | Request;
+
 describe("api helper", () => {
   afterEach(() => {
     registerSessionLifecycle(null);
@@ -99,7 +101,7 @@ describe("api helper", () => {
     registerSessionLifecycle({ onRefreshed, onExpired });
 
     let refreshCalls = 0;
-    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: FetchTarget, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/auth/refresh")) {
         refreshCalls += 1;
@@ -175,7 +177,7 @@ describe("api helper", () => {
       revokeObjectURL: vi.fn(),
     });
 
-    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: FetchTarget, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/auth/refresh")) {
         return new Response(JSON.stringify({ access_token: "fresh-dl-tok" }), { status: 200 });
@@ -198,5 +200,111 @@ describe("api helper", () => {
     expect(getSessionHint()).toBe(true);
     setSessionHint(false);
     expect(getSessionHint()).toBe(false);
+  });
+
+  it("covers AbortError propagation, problem titles, refresh fallbacks, download errors, and storage catches", async () => {
+    // AbortError propagates directly without wrapping from both fetch and response.json()
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("Aborted", "AbortError")));
+    await expect(api("/offers", "tok")).rejects.toMatchObject({ name: "AbortError" });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: vi.fn().mockRejectedValue(new DOMException("Aborted during JSON", "AbortError")),
+      }),
+    );
+    await expect(api("/offers", "tok")).rejects.toMatchObject({ name: "AbortError" });
+
+    // Problem title preserved and non-JSON error responses fall back cleanly
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ title: "Forbidden", detail: "Admin required." }), {
+          status: 403,
+          headers: { "Content-Type": "application/problem+json" },
+        }),
+      ),
+    );
+    await expect(api("/admin/users", "tok")).rejects.toMatchObject({
+      status: 403,
+      title: "Forbidden",
+      message: "Admin required.",
+    });
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Gateway error", { status: 502 })));
+    await expect(api("/offers", "tok")).rejects.toMatchObject({
+      status: 502,
+      message: "Something went wrong. Please try again.",
+    });
+
+    // Silent refresh returning 200 without access_token or throwing invokes onExpired / returns null cleanly
+    const onExpired = vi.fn();
+    registerSessionLifecycle({ onRefreshed: vi.fn(), onExpired });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: FetchTarget) => {
+        if (String(input).endsWith("/auth/refresh")) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        return new Response(JSON.stringify({ detail: "Expired" }), { status: 401 });
+      }),
+    );
+    await expect(api("/me", "stale-tok")).rejects.toMatchObject({ status: 401 });
+    expect(onExpired).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: FetchTarget) => {
+        if (String(input).endsWith("/auth/refresh")) {
+          throw new TypeError("Offline");
+        }
+        return new Response(JSON.stringify({ detail: "Expired" }), { status: 401 });
+      }),
+    );
+    await expect(api("/me", "stale-tok")).rejects.toMatchObject({ status: 401 });
+
+    // downloadProtectedFile handles failed refresh, error fallback text, empty filename fallback, and timer cleanup
+    await expect(downloadProtectedFile("/issuer/offers/o1/pdf", "stale-tok", "offer.pdf")).rejects.toMatchObject({
+      status: 401,
+    });
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Unavailable", { status: 503 })));
+    await expect(downloadProtectedFile("/issuer/offers/o1/pdf", "tok", "offer.pdf")).rejects.toMatchObject({
+      status: 503,
+      message: "Could not download the requested artifact.",
+    });
+
+    const revokeSpy = vi.fn();
+    vi.stubGlobal("document", {
+      createElement: () => ({ href: "", download: "", rel: "", click: vi.fn(), remove: vi.fn() }),
+      body: { appendChild: vi.fn() },
+    });
+    vi.stubGlobal("window", {
+      setTimeout: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      get localStorage() {
+        throw new DOMException("Storage blocked", "SecurityError");
+      },
+    });
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:fallback-artifact"),
+      revokeObjectURL: revokeSpy,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(new Blob(["svg"]), { status: 200 })),
+    );
+
+    await downloadProtectedFile("/issuer/offers/o1/qr", "tok", "");
+    expect(revokeSpy).toHaveBeenCalledWith("blob:fallback-artifact");
+
+    // Storage exceptions are swallowed gracefully
+    expect(getSessionHint()).toBe(false);
+    expect(() => setSessionHint(true)).not.toThrow();
+    expect(() => setSessionHint(false)).not.toThrow();
   });
 });
